@@ -10,6 +10,10 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.SeekBar
+import android.widget.TextView
+import java.util.Locale
 import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesFinishedListener
 import androidx.ink.authoring.InProgressStrokesView
@@ -21,6 +25,7 @@ import androidx.input.motionprediction.MotionEventPredictor
 /**
  * V1 : une seule page où l'on écrit au S Pen.
  * - Seul le stylet écrit : le doigt et la paume sont ignorés.
+ * - Le curseur « Épaisseur » règle la taille du trait (mémorisée d'une fois sur l'autre).
  * - Le bouton « Tout effacer » vide la page.
  */
 class MainActivity : Activity(), InProgressStrokesFinishedListener {
@@ -33,32 +38,73 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
     // Traits en cours : numéro du pointeur (le stylet) → trait.
     private val traitsEnCours = HashMap<Int, InProgressStrokeId>()
 
+    // Épaisseur en millimètres : de 0,10 à 2,00 mm, par pas de 0,05 mm.
+    private val epaisseurMin = 0.10f
+    private val pasEpaisseur = 0.05f
+    private val nombreDePas = 38 // (2,00 − 0,10) / 0,05
+    private val epaisseurParDefaut = 0.30f
+
+    // Nombre de pixels dans 1 mm, d'après la densité réelle de l'écran.
+    private val pixelsParMm: Float by lazy {
+        val dpi = resources.displayMetrics.xdpi.takeIf { it > 100f }
+            ?: resources.displayMetrics.densityDpi.toFloat()
+        dpi / 25.4f
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val densite = resources.displayMetrics.density
-        stylo = Brush.createWithColorIntArgb(
-            StockBrushes.pressurePen(), // stylo sensible à la pression
-            Color.BLACK,
-            2.5f * densite,             // épaisseur maximale, en pixels
-            0.1f,                       // précision du tracé
-        )
+        // Petite mémoire de l'app : on y garde la dernière épaisseur choisie.
+        val reglages = getSharedPreferences("reglages", MODE_PRIVATE)
+        val epaisseurDepart = reglages.getFloat("epaisseur_mm", epaisseurParDefaut)
+        changerEpaisseur(epaisseurDepart)
 
         page = PageView(this)
         encre = InProgressStrokesView(this)
         encre.addFinishedStrokesListener(this)
 
+        // --- Barre d'outils en haut à droite ---
+        val texteEpaisseur = TextView(this).apply {
+            text = formaterMm(epaisseurDepart)
+            setTextColor(Color.DKGRAY)
+            minWidth = (60 * resources.displayMetrics.density).toInt()
+        }
+        val curseur = SeekBar(this).apply {
+            max = nombreDePas
+            progress = ((epaisseurDepart - epaisseurMin) / pasEpaisseur).toInt().coerceIn(0, nombreDePas)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(barre: SeekBar, valeur: Int, parUtilisateur: Boolean) {
+                    val mm = epaisseurMin + valeur * pasEpaisseur
+                    changerEpaisseur(mm)
+                    texteEpaisseur.text = formaterMm(mm)
+                    reglages.edit().putFloat("epaisseur_mm", mm).apply()
+                }
+                override fun onStartTrackingTouch(barre: SeekBar) {}
+                override fun onStopTrackingTouch(barre: SeekBar) {}
+            })
+        }
         val boutonEffacer = Button(this).apply {
             text = "Tout effacer"
             setOnClickListener { page.toutEffacer() }
         }
+        val barre = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.argb(230, 245, 245, 245))
+            val marge = (8 * resources.displayMetrics.density).toInt()
+            setPadding(marge, 0, marge, 0)
+            addView(TextView(context).apply { text = "Épaisseur"; setTextColor(Color.DKGRAY) })
+            addView(curseur, LinearLayout.LayoutParams((220 * resources.displayMetrics.density).toInt(), WRAP_CONTENT))
+            addView(texteEpaisseur)
+            addView(boutonEffacer)
+        }
 
-        // Empilement : la feuille, puis l'encre en cours par-dessus, puis le bouton.
+        // Empilement : la feuille, puis l'encre en cours par-dessus, puis la barre d'outils.
         val racine = FrameLayout(this)
         racine.addView(page, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         racine.addView(encre, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         racine.addView(
-            boutonEffacer,
+            barre,
             FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.END),
         )
         setContentView(racine)
@@ -67,6 +113,18 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
         encre.setOnTouchListener { vue, evenement -> gererToucher(vue, evenement) }
         encre.eagerInit() // prépare le dessin tout de suite : pas de retard au premier trait
     }
+
+    // Recrée le stylo avec une nouvelle épaisseur (les traits déjà écrits ne changent pas).
+    private fun changerEpaisseur(mm: Float) {
+        stylo = Brush.createWithColorIntArgb(
+            StockBrushes.pressurePen(), // stylo sensible à la pression
+            Color.BLACK,
+            mm * pixelsParMm,           // épaisseur, en pixels
+            0.1f,                       // précision du tracé
+        )
+    }
+
+    private fun formaterMm(mm: Float): String = String.format(Locale.FRANCE, "%.2f mm", mm)
 
     private fun estStylet(e: MotionEvent, index: Int): Boolean =
         e.getToolType(index) == MotionEvent.TOOL_TYPE_STYLUS
