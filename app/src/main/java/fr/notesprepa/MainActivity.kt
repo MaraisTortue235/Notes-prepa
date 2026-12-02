@@ -71,7 +71,13 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
     )
 
     // ---------- Cases de couleur et épaisseurs préréglées ----------
-    private val casesCouleurs = ArrayList<Int>()
+    // Chaque outil a ses propres cases : celles du surligneur s'affichent quand il est choisi.
+    private val casesStylo = ArrayList<Int>()
+    private val casesSurligneur = ArrayList<Int>()
+    private val casesActuelles: ArrayList<Int>
+        get() = if (mode == Mode.SURLIGNEUR) casesSurligneur else casesStylo
+    private val cleCasesActuelles: String
+        get() = if (mode == Mode.SURLIGNEUR) "cases_surligneur" else "cases_couleurs"
     private val couleursPourNouvellesCases = listOf(
         Color.BLACK, Color.rgb(30, 79, 216), Color.rgb(224, 32, 32), Color.rgb(46, 160, 67),
         Color.rgb(245, 124, 0), Color.rgb(142, 36, 170), Color.rgb(121, 85, 72), Color.rgb(117, 117, 117),
@@ -128,7 +134,8 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
         surligneurMm = reglages.getFloat("surligneur_mm", 6f)
         opaciteSurligneur = reglages.getInt("surligneur_opacite", 40)
         couleurSurligneur = reglages.getInt("couleur_surligneur", couleurSurligneur)
-        casesCouleurs.addAll(lireListe("cases_couleurs") ?: couleursPourNouvellesCases.take(3))
+        casesStylo.addAll(lireListe("cases_couleurs") ?: couleursPourNouvellesCases.take(3))
+        casesSurligneur.addAll(lireListe("cases_surligneur") ?: couleursSurligneurPretes.take(3))
         couleursRecentes.addAll(lireListe("couleurs_recentes") ?: emptyList())
         epaisseursPrereglees[0] = reglages.getFloat("prereglage_0", 0.30f)
         epaisseursPrereglees[1] = reglages.getFloat("prereglage_1", 0.80f)
@@ -165,13 +172,15 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
         barre.boutonAnnuler.setOnClickListener { if (pointeurGomme < 0) page.annuler() }
         barre.boutonRetablir.setOnClickListener { if (pointeurGomme < 0) page.retablir() }
         barre.poignee.setOnTouchListener { _, e -> deplacerBarre(e) }
-        barre.mettreCases(casesCouleurs)
-        barre.quandCaseTouchee = { numero -> appliquerCouleur(casesCouleurs[numero]) }
+        barre.mettreCases(casesActuelles)
+        barre.quandCaseTouchee = { numero -> appliquerCouleur(casesActuelles[numero]) }
         barre.quandCaseMaintenue = { numero ->
-            montrerSelecteurCouleur(this, casesCouleurs[numero], couleursRecentes) { nouvelle ->
-                casesCouleurs[numero] = nouvelle
+            val cases = casesActuelles
+            val cle = cleCasesActuelles
+            montrerSelecteurCouleur(this, cases[numero], couleursRecentes) { nouvelle ->
+                cases[numero] = nouvelle
                 barre.casesCouleur[numero].couleur = nouvelle
-                enregistrerListe("cases_couleurs", casesCouleurs)
+                enregistrerListe(cle, cases)
                 appliquerCouleur(nouvelle)
             }
         }
@@ -216,7 +225,9 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
     // ======================= Outils =======================
 
     private fun choisirMode(nouveau: Mode) {
+        val anciennesCases = casesActuelles
         mode = nouveau
+        if (casesActuelles !== anciennesCases) barre.mettreCases(casesActuelles) // stylo ↔ surligneur
         majBarre()
     }
 
@@ -363,37 +374,44 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
             majBarre()
         })
 
-        // Nombre de cases de couleur dans la barre (1 à 8).
-        val nombre = TextView(context).apply {
-            text = casesCouleurs.size.toString()
+        addView(ligneNombreCases(casesStylo, "cases_couleurs", couleursPourNouvellesCases))
+        addView(petitTexte(
+            "Appui long sur une case de couleur : changer sa couleur.\n" +
+                "Appui long sur une épaisseur préréglée : y enregistrer l'épaisseur actuelle."
+        ))
+    }
+
+    /** « Cases de couleur dans la barre : − n + » pour un outil (1 à 8 cases). */
+    private fun ligneNombreCases(liste: ArrayList<Int>, cle: String, couleursNouvelles: List<Int>): View {
+        val nombre = TextView(this).apply {
+            text = liste.size.toString()
             textSize = 16f
             setTextColor(Color.DKGRAY)
             gravity = Gravity.CENTER
             minWidth = dp(40f)
         }
         fun changerNombre(ecart: Int) {
-            if (ecart > 0 && casesCouleurs.size < maxCases) {
-                casesCouleurs.add(couleursPourNouvellesCases[casesCouleurs.size % couleursPourNouvellesCases.size])
-            } else if (ecart < 0 && casesCouleurs.size > 1) {
-                casesCouleurs.removeAt(casesCouleurs.size - 1)
+            if (ecart > 0 && liste.size < maxCases) {
+                liste.add(couleursNouvelles[liste.size % couleursNouvelles.size])
+            } else if (ecart < 0 && liste.size > 1) {
+                liste.removeAt(liste.size - 1)
             } else return
-            nombre.text = casesCouleurs.size.toString()
-            barre.mettreCases(casesCouleurs)
-            enregistrerListe("cases_couleurs", casesCouleurs)
+            nombre.text = liste.size.toString()
+            if (liste === casesActuelles) barre.mettreCases(liste)
+            enregistrerListe(cle, liste)
             majBarre()
         }
-        addView(petitTexte("Cases de couleur dans la barre"))
-        addView(LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            addView(Button(context).apply { text = "−"; setOnClickListener { changerNombre(-1) } })
-            addView(nombre)
-            addView(Button(context).apply { text = "+"; setOnClickListener { changerNombre(+1) } })
-        })
-        addView(petitTexte(
-            "Appui long sur une case de couleur : changer sa couleur.\n" +
-                "Appui long sur une épaisseur préréglée : y enregistrer l'épaisseur actuelle."
-        ))
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(petitTexte("Cases de couleur dans la barre"))
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(Button(context).apply { text = "−"; setOnClickListener { changerNombre(-1) } })
+                addView(nombre)
+                addView(Button(context).apply { text = "+"; setOnClickListener { changerNombre(+1) } })
+            })
+        }
     }
 
     private fun panneauSurligneur(): View = colonne().apply {
@@ -412,6 +430,7 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
             reglages.edit().putInt("surligneur_opacite", opaciteSurligneur).apply()
             refaireSurligneur()
         })
+        addView(ligneNombreCases(casesSurligneur, "cases_surligneur", couleursSurligneurPretes))
         addView(petitTexte("Couleur"))
         val cases = ArrayList<CaseCouleur>()
         fun montrerChoix() = cases.forEach { it.choisie = memeCouleur(it.couleur, couleurSurligneur) }

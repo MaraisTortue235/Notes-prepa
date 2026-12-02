@@ -8,7 +8,7 @@ https://github.com/MaraisTortue235/Notes-prepa/releases/latest/download/notes-pr
 ## Version actuelle : V2.2
 Une page à petits carreaux où l'on écrit au S Pen, **enregistrée automatiquement** sur la tablette.
 - Barre d'outils : stylo, surligneur (sous l'encre, épaisseur et opacité réglables), gomme (trait entier ou zone, « Tout effacer »), annuler ↶ / rétablir ↷.
-- Cases de couleur dans la barre (1 à 8, 3 par défaut) : appui court = choisir, appui long = changer la couleur (échantillons, spectre, code hexa, couleurs récentes).
+- Cases de couleur dans la barre, propres à chaque outil (stylo et surligneur ; 1 à 8, 3 par défaut) : appui court = choisir, appui long = changer la couleur (échantillons, spectre, code hexa, couleurs récentes).
 - 2 épaisseurs préréglées : appui court = appliquer, appui long = enregistrer l'épaisseur actuelle.
 - La barre se déplace avec la poignée « ⠿ ». Maintenir le bouton du S Pen = gomme temporaire.
 
