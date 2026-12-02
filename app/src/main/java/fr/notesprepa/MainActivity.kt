@@ -25,7 +25,7 @@ import androidx.input.motionprediction.MotionEventPredictor
 /**
  * V1 : une seule page où l'on écrit au S Pen.
  * - Seul le stylet écrit : le doigt et la paume sont ignorés.
- * - Le curseur « Épaisseur » règle la taille du trait (mémorisée d'une fois sur l'autre).
+ * - Le curseur « Épaisseur » règle la taille du trait, de 0,10 à 5,00 mm (mémorisée d'une fois sur l'autre).
  * - Le bouton « Tout effacer » vide la page.
  */
 class MainActivity : Activity(), InProgressStrokesFinishedListener {
@@ -38,10 +38,16 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
     // Traits en cours : numéro du pointeur (le stylet) → trait.
     private val traitsEnCours = HashMap<Int, InProgressStrokeId>()
 
-    // Épaisseur en millimètres : de 0,10 à 2,00 mm, par pas de 0,05 mm.
-    private val epaisseurMin = 0.10f
-    private val pasEpaisseur = 0.05f
-    private val nombreDePas = 38 // (2,00 − 0,10) / 0,05
+    // Épaisseur en millimètres, de 0,10 à 5,00 mm :
+    // pas de 0,05 mm jusqu'à 2,00 mm (réglage fin), puis pas de 0,25 mm jusqu'à 5,00 mm.
+    private val nombreDePas = 50 // 38 pas fins + 12 pas larges
+
+    private fun mmDepuisCran(cran: Int): Float =
+        if (cran <= 38) 0.10f + cran * 0.05f else 2.00f + (cran - 38) * 0.25f
+
+    private fun cranDepuisMm(mm: Float): Int =
+        (if (mm <= 2.00f) Math.round((mm - 0.10f) / 0.05f) else 38 + Math.round((mm - 2.00f) / 0.25f))
+            .coerceIn(0, nombreDePas)
     private val epaisseurParDefaut = 0.30f
 
     // Nombre de pixels dans 1 mm, d'après la densité réelle de l'écran.
@@ -71,10 +77,10 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
         }
         val curseur = SeekBar(this).apply {
             max = nombreDePas
-            progress = ((epaisseurDepart - epaisseurMin) / pasEpaisseur).toInt().coerceIn(0, nombreDePas)
+            progress = cranDepuisMm(epaisseurDepart)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(barre: SeekBar, valeur: Int, parUtilisateur: Boolean) {
-                    val mm = epaisseurMin + valeur * pasEpaisseur
+                    val mm = mmDepuisCran(valeur)
                     changerEpaisseur(mm)
                     texteEpaisseur.text = formaterMm(mm)
                     reglages.edit().putFloat("epaisseur_mm", mm).apply()
@@ -94,7 +100,7 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
             val marge = (8 * resources.displayMetrics.density).toInt()
             setPadding(marge, 0, marge, 0)
             addView(TextView(context).apply { text = "Épaisseur"; setTextColor(Color.DKGRAY) })
-            addView(curseur, LinearLayout.LayoutParams((220 * resources.displayMetrics.density).toInt(), WRAP_CONTENT))
+            addView(curseur, LinearLayout.LayoutParams((280 * resources.displayMetrics.density).toInt(), WRAP_CONTENT))
             addView(texteEpaisseur)
             addView(boutonEffacer)
         }
