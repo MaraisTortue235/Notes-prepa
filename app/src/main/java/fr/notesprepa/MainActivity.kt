@@ -34,8 +34,10 @@ import androidx.ink.strokes.Stroke
 import androidx.input.motionprediction.MotionEventPredictor
 
 /**
- * V2.1 : une page où l'on écrit au S Pen, sauvegardée automatiquement.
- * - Barre d'outils : stylo, gomme (trait entier ou zone), annuler, rétablir. On la déplace avec la poignée « ⠿ ».
+ * V2.2 : une page où l'on écrit au S Pen, sauvegardée automatiquement.
+ * - Barre d'outils : stylo, surligneur, gomme (trait entier ou zone), annuler, rétablir,
+ *   cases de couleur (appui long = changer la couleur), 2 épaisseurs préréglées (appui long = enregistrer).
+ *   On la déplace avec la poignée « ⠿ ».
  * - Maintenir le bouton du S Pen = gomme temporaire.
  * - Seul le stylet écrit : le doigt et la paume sont ignorés.
  */
@@ -56,6 +58,27 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
     // ---------- Stylo ----------
     private lateinit var stylo: Brush
     private var epaisseurMm = 0.30f
+    private var couleurStylo = Color.BLACK
+
+    // ---------- Surligneur ----------
+    private lateinit var surligneur: Brush
+    private var surligneurMm = 6f
+    private var opaciteSurligneur = 40 // en %
+    private var couleurSurligneur = Color.rgb(255, 235, 59) // jaune
+    private val couleursSurligneurPretes = listOf(
+        Color.rgb(255, 235, 59), Color.rgb(139, 195, 74), Color.rgb(38, 198, 218),
+        Color.rgb(240, 98, 146), Color.rgb(255, 152, 0), Color.rgb(171, 71, 188),
+    )
+
+    // ---------- Cases de couleur et épaisseurs préréglées ----------
+    private val casesCouleurs = ArrayList<Int>()
+    private val couleursPourNouvellesCases = listOf(
+        Color.BLACK, Color.rgb(30, 79, 216), Color.rgb(224, 32, 32), Color.rgb(46, 160, 67),
+        Color.rgb(245, 124, 0), Color.rgb(142, 36, 170), Color.rgb(121, 85, 72), Color.rgb(117, 117, 117),
+    )
+    private val maxCases = 8
+    private val epaisseursPrereglees = floatArrayOf(0.30f, 0.80f)
+    private val couleursRecentes = ArrayList<Int>()
 
     // Épaisseur de 0,10 à 5,00 mm : pas de 0,05 mm jusqu'à 2,00 mm, puis pas de 0,25 mm.
     private val nombreDePas = 50 // 38 pas fins + 12 pas larges
@@ -101,6 +124,14 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
         // Petite mémoire de l'app : réglages des outils et position de la barre.
         reglages = getSharedPreferences("reglages", MODE_PRIVATE)
         epaisseurMm = reglages.getFloat("epaisseur_mm", 0.30f)
+        couleurStylo = reglages.getInt("couleur_stylo", Color.BLACK)
+        surligneurMm = reglages.getFloat("surligneur_mm", 6f)
+        opaciteSurligneur = reglages.getInt("surligneur_opacite", 40)
+        couleurSurligneur = reglages.getInt("couleur_surligneur", couleurSurligneur)
+        casesCouleurs.addAll(lireListe("cases_couleurs") ?: couleursPourNouvellesCases.take(3))
+        couleursRecentes.addAll(lireListe("couleurs_recentes") ?: emptyList())
+        epaisseursPrereglees[0] = reglages.getFloat("prereglage_0", 0.30f)
+        epaisseursPrereglees[1] = reglages.getFloat("prereglage_1", 0.80f)
         gommeParZone = reglages.getBoolean("gomme_zone", false)
         tailleGommeMm = reglages.getFloat("gomme_mm", 6f)
         placeBarre = runCatching { PlaceBarre.valueOf(reglages.getString("barre_place", "HAUT")!!) }
@@ -108,6 +139,7 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
         barreX = reglages.getInt("barre_x", 0)
         barreY = reglages.getInt("barre_y", 0)
         changerEpaisseur(epaisseurMm)
+        refaireSurligneur()
 
         chargerPage()
         page.auChangement = {
@@ -124,13 +156,43 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
         barre.boutonStylo.setOnClickListener {
             if (mode == Mode.STYLO) ouvrirPanneau(it, panneauStylo()) else choisirMode(Mode.STYLO)
         }
+        barre.boutonSurligneur.setOnClickListener {
+            if (mode == Mode.SURLIGNEUR) ouvrirPanneau(it, panneauSurligneur()) else choisirMode(Mode.SURLIGNEUR)
+        }
         barre.boutonGomme.setOnClickListener {
             if (mode == Mode.GOMME) ouvrirPanneau(it, panneauGomme()) else choisirMode(Mode.GOMME)
         }
         barre.boutonAnnuler.setOnClickListener { if (pointeurGomme < 0) page.annuler() }
         barre.boutonRetablir.setOnClickListener { if (pointeurGomme < 0) page.retablir() }
         barre.poignee.setOnTouchListener { _, e -> deplacerBarre(e) }
-        barre.montrerMode(mode)
+        barre.mettreCases(casesCouleurs)
+        barre.quandCaseTouchee = { numero -> appliquerCouleur(casesCouleurs[numero]) }
+        barre.quandCaseMaintenue = { numero ->
+            montrerSelecteurCouleur(this, casesCouleurs[numero], couleursRecentes) { nouvelle ->
+                casesCouleurs[numero] = nouvelle
+                barre.casesCouleur[numero].couleur = nouvelle
+                enregistrerListe("cases_couleurs", casesCouleurs)
+                appliquerCouleur(nouvelle)
+            }
+        }
+        barre.casesEpaisseur.forEachIndexed { numero, case ->
+            case.mm = epaisseursPrereglees[numero]
+            case.setOnClickListener {
+                if (mode != Mode.STYLO) choisirMode(Mode.STYLO)
+                changerEpaisseur(epaisseursPrereglees[numero])
+                reglages.edit().putFloat("epaisseur_mm", epaisseurMm).apply()
+                majBarre()
+            }
+            case.setOnLongClickListener {
+                epaisseursPrereglees[numero] = epaisseurMm
+                case.mm = epaisseurMm
+                reglages.edit().putFloat("prereglage_$numero", epaisseurMm).apply()
+                Toast.makeText(this, "Épaisseur ${formaterMm(epaisseurMm)} enregistrée", Toast.LENGTH_SHORT).show()
+                majBarre()
+                true
+            }
+        }
+        majBarre()
         barre.montrerHistorique(page.peutAnnuler, page.peutRetablir)
 
         // Empilement : la feuille, puis l'encre en cours par-dessus, puis la barre d'outils.
@@ -155,7 +217,36 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
 
     private fun choisirMode(nouveau: Mode) {
         mode = nouveau
+        majBarre()
+    }
+
+    /** Met à jour ce que la barre montre : outil choisi, couleur entourée, épaisseur préréglée. */
+    private fun majBarre() {
         barre.montrerMode(mode)
+        barre.montrerCouleur(
+            when (mode) {
+                Mode.STYLO -> couleurStylo
+                Mode.SURLIGNEUR -> couleurSurligneur
+                Mode.GOMME -> null
+            }
+        )
+        barre.montrerEpaisseur(if (mode == Mode.STYLO) epaisseurMm else null)
+    }
+
+    /** Donne une couleur à l'outil choisi (le stylo si on était sur la gomme). */
+    private fun appliquerCouleur(couleur: Int) {
+        if (mode == Mode.GOMME) mode = Mode.STYLO
+        if (mode == Mode.SURLIGNEUR) {
+            couleurSurligneur = couleur or 0xFF000000.toInt()
+            reglages.edit().putInt("couleur_surligneur", couleurSurligneur).apply()
+            refaireSurligneur()
+        } else {
+            couleurStylo = couleur or 0xFF000000.toInt()
+            reglages.edit().putInt("couleur_stylo", couleurStylo).apply()
+            changerEpaisseur(epaisseurMm)
+        }
+        retenirCouleurRecente(couleur)
+        majBarre()
     }
 
     // Recrée le stylo avec une nouvelle épaisseur (les traits déjà écrits ne changent pas).
@@ -163,11 +254,37 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
         epaisseurMm = mm
         stylo = Brush.createWithColorIntArgb(
             Outil.STYLO.famille, // stylo sensible à la pression
-            Color.BLACK,
+            couleurStylo,
             mm * pixelsParMm,    // épaisseur, en pixels
             0.1f,                // précision du tracé
         )
     }
+
+    // Recrée le surligneur : sa couleur, rendue transparente selon l'opacité choisie.
+    private fun refaireSurligneur() {
+        val alpha = Math.round(opaciteSurligneur * 2.55f).coerceIn(10, 255)
+        surligneur = Brush.createWithColorIntArgb(
+            Outil.SURLIGNEUR.famille,
+            (couleurSurligneur and 0xFFFFFF) or (alpha shl 24),
+            surligneurMm * pixelsParMm,
+            0.1f,
+        )
+    }
+
+    private fun retenirCouleurRecente(couleur: Int) {
+        couleursRecentes.removeAll { memeCouleur(it, couleur) }
+        couleursRecentes.add(0, couleur or 0xFF000000.toInt())
+        while (couleursRecentes.size > 8) couleursRecentes.removeAt(couleursRecentes.size - 1)
+        enregistrerListe("couleurs_recentes", couleursRecentes)
+    }
+
+    /** Range une liste de couleurs dans la petite mémoire de l'app (« 123,456,… »). */
+    private fun enregistrerListe(cle: String, liste: List<Int>) {
+        reglages.edit().putString(cle, liste.joinToString(",")).apply()
+    }
+
+    private fun lireListe(cle: String): List<Int>? =
+        reglages.getString(cle, null)?.split(",")?.mapNotNull { it.trim().toIntOrNull() }?.takeIf { it.isNotEmpty() }
 
     private fun formaterMm(mm: Float, decimales: Int = 2): String =
         String.format(Locale.FRANCE, "%.${decimales}f mm", mm)
@@ -243,7 +360,84 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
             val mm = mmDepuisCran(cran)
             changerEpaisseur(mm)
             reglages.edit().putFloat("epaisseur_mm", mm).apply()
+            majBarre()
         })
+
+        // Nombre de cases de couleur dans la barre (1 à 8).
+        val nombre = TextView(context).apply {
+            text = casesCouleurs.size.toString()
+            textSize = 16f
+            setTextColor(Color.DKGRAY)
+            gravity = Gravity.CENTER
+            minWidth = dp(40f)
+        }
+        fun changerNombre(ecart: Int) {
+            if (ecart > 0 && casesCouleurs.size < maxCases) {
+                casesCouleurs.add(couleursPourNouvellesCases[casesCouleurs.size % couleursPourNouvellesCases.size])
+            } else if (ecart < 0 && casesCouleurs.size > 1) {
+                casesCouleurs.removeAt(casesCouleurs.size - 1)
+            } else return
+            nombre.text = casesCouleurs.size.toString()
+            barre.mettreCases(casesCouleurs)
+            enregistrerListe("cases_couleurs", casesCouleurs)
+            majBarre()
+        }
+        addView(petitTexte("Cases de couleur dans la barre"))
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(Button(context).apply { text = "−"; setOnClickListener { changerNombre(-1) } })
+            addView(nombre)
+            addView(Button(context).apply { text = "+"; setOnClickListener { changerNombre(+1) } })
+        })
+        addView(petitTexte(
+            "Appui long sur une case de couleur : changer sa couleur.\n" +
+                "Appui long sur une épaisseur préréglée : y enregistrer l'épaisseur actuelle."
+        ))
+    }
+
+    private fun panneauSurligneur(): View = colonne().apply {
+        addView(titre("Surligneur"))
+        addView(petitTexte("Épaisseur"))
+        // De 1 à 20 mm, de 1 mm en 1 mm.
+        addView(ligneCurseur(19, (surligneurMm - 1f).toInt().coerceIn(0, 19), { formaterMm(it + 1f, 0) }) { cran ->
+            surligneurMm = cran + 1f
+            reglages.edit().putFloat("surligneur_mm", surligneurMm).apply()
+            refaireSurligneur()
+        })
+        addView(petitTexte("Opacité"))
+        // De 10 à 100 %, de 5 % en 5 %.
+        addView(ligneCurseur(18, ((opaciteSurligneur - 10) / 5).coerceIn(0, 18), { "${10 + it * 5} %" }) { cran ->
+            opaciteSurligneur = 10 + cran * 5
+            reglages.edit().putInt("surligneur_opacite", opaciteSurligneur).apply()
+            refaireSurligneur()
+        })
+        addView(petitTexte("Couleur"))
+        val cases = ArrayList<CaseCouleur>()
+        fun montrerChoix() = cases.forEach { it.choisie = memeCouleur(it.couleur, couleurSurligneur) }
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            for (c in couleursSurligneurPretes) {
+                val case = CaseCouleur(context).apply {
+                    couleur = c
+                    isClickable = true
+                    setOnClickListener { appliquerCouleur(c); montrerChoix() }
+                }
+                cases.add(case)
+                addView(case, LinearLayout.LayoutParams(dp(44f), dp(48f)))
+            }
+            addView(Button(context).apply {
+                text = "Autre…"
+                setOnClickListener {
+                    montrerSelecteurCouleur(this@MainActivity, couleurSurligneur, couleursRecentes) { nouvelle ->
+                        appliquerCouleur(nouvelle)
+                        montrerChoix()
+                    }
+                }
+            })
+        })
+        montrerChoix()
     }
 
     private fun panneauGomme(): View = colonne().apply {
@@ -369,9 +563,11 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
                     if (doitGommer(e, index)) {
                         if (pointeurGomme < 0) commencerGomme(id, e.getX(index), e.getY(index))
                     } else {
-                        val trait = encre.startStroke(e, id, stylo)
+                        val outil = if (mode == Mode.SURLIGNEUR) Outil.SURLIGNEUR else Outil.STYLO
+                        val pinceau = if (outil == Outil.SURLIGNEUR) surligneur else stylo
+                        val trait = encre.startStroke(e, id, pinceau)
                         traitsEnCours[id] = trait
-                        outilsEnCours[trait] = Outil.STYLO
+                        outilsEnCours[trait] = outil
                     }
                 }
             }
