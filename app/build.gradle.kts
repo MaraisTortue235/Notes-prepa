@@ -18,20 +18,23 @@ android {
         versionName = "0.1.$numeroFabrication"
     }
 
-    // Clé de signature fixe : chaque nouvelle version peut s'installer
-    // par-dessus l'ancienne. (Clé de test, à remplacer par une clé secrète avant la V2.)
+    // Clé de signature : toujours la même, pour que chaque version s'installe par-dessus l'ancienne.
+    // Elle n'est PAS dans le dépôt (public) : GitHub Actions la sort du coffre « Secrets »
+    // (secret CLE_SIGNATURE) et l'écrit dans app/cle.p12 juste avant la fabrication.
+    val fichierCle = file("cle.p12")
     signingConfigs {
-        getByName("debug") {
-            storeFile = file("cle-debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
+        create("notes") {
+            storeFile = fichierCle
+            storeType = "pkcs12"
+            storePassword = "notesprepa"
+            keyAlias = "notesprepa"
+            keyPassword = "notesprepa"
         }
     }
 
     buildTypes {
         getByName("debug") {
-            signingConfig = signingConfigs.getByName("debug")
+            if (fichierCle.exists()) signingConfig = signingConfigs.getByName("notes")
         }
     }
 
@@ -48,6 +51,8 @@ dependencies {
     implementation("androidx.ink:ink-geometry:1.0.0")
     implementation("androidx.ink:ink-rendering:1.0.0")
     implementation("androidx.ink:ink-strokes:1.0.0")
+    // Enregistrement des traits dans un fichier.
+    implementation("androidx.ink:ink-storage:1.0.0")
     // Prédiction du mouvement : devine où va le stylet pour réduire le retard perçu.
     implementation("androidx.input:input-motionprediction:1.0.0")
 }

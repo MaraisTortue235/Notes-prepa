@@ -28,13 +28,33 @@ jobs:
         with:
           gradle-version: "8.14.3"
 
+      - name: Sortir la clé de signature du coffre
+        env:
+          CLE: ${{ secrets.CLE_SIGNATURE }}
+        run: |
+          if [ -z "$CLE" ]; then
+            echo "CLE_PRESENTE=false" >> "$GITHUB_ENV"
+            echo "::warning::Secret CLE_SIGNATURE absent : l'APK est fabriqué pour vérifier le code, mais il ne sera pas publié."
+          else
+            printf '%s' "$CLE" | tr -d ' \r\n' | base64 -d > app/cle.p12
+            echo "CLE_PRESENTE=true" >> "$GITHUB_ENV"
+          fi
+
       - name: Fabriquer l'APK
         run: gradle assembleDebug --no-daemon --stacktrace
 
       - name: Renommer l'APK
         run: cp app/build/outputs/apk/debug/app-debug.apk notes-prepa.apk
 
+      - name: Vérifier que l'APK porte bien ta clé
+        if: env.CLE_PRESENTE == 'true'
+        run: |
+          OUTILS="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          "$OUTILS/apksigner" verify --print-certs notes-prepa.apk | tee signature.txt
+          grep -q "CN=Notes prepa" signature.txt
+
       - name: Publier la version
+        if: env.CLE_PRESENTE == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
@@ -42,3 +62,9 @@ jobs:
           body: ${{ github.event.head_commit.message }}
           files: notes-prepa.apk
           make_latest: true
+
+      - name: Signaler la clé manquante
+        if: env.CLE_PRESENTE != 'true'
+        run: |
+          echo "::error::Ajoute le secret CLE_SIGNATURE dans Settings > Secrets and variables > Actions, puis relance."
+          exit 1

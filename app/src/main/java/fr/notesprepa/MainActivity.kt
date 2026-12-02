@@ -1,8 +1,12 @@
 package fr.notesprepa
 
 import android.app.Activity
+import android.content.SharedPreferences
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -11,35 +15,49 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.PopupWindow
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.SeekBar
 import android.widget.TextView
+import android.widget.Toast
+import java.io.File
 import java.util.Locale
+import java.util.concurrent.Executors
+import kotlin.math.ceil
+import kotlin.math.hypot
 import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesFinishedListener
 import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.brush.Brush
-import androidx.ink.brush.StockBrushes
 import androidx.ink.strokes.Stroke
 import androidx.input.motionprediction.MotionEventPredictor
 
 /**
- * V1 : une seule page où l'on écrit au S Pen.
+ * V2.1 : une page où l'on écrit au S Pen, sauvegardée automatiquement.
+ * - Barre d'outils : stylo, gomme (trait entier ou zone), annuler, rétablir. On la déplace avec la poignée « ⠿ ».
+ * - Maintenir le bouton du S Pen = gomme temporaire.
  * - Seul le stylet écrit : le doigt et la paume sont ignorés.
- * - Le curseur « Épaisseur » règle la taille du trait, de 0,10 à 5,00 mm (mémorisée d'une fois sur l'autre).
- * - Le bouton « Tout effacer » vide la page.
  */
 class MainActivity : Activity(), InProgressStrokesFinishedListener {
 
-    private lateinit var page: PageView
+    private val page = Page()
+    private lateinit var vuePage: PageView
     private lateinit var encre: InProgressStrokesView
     private lateinit var predicteur: MotionEventPredictor
+    private lateinit var barre: BarreOutils
+    private lateinit var racine: FrameLayout
+    private lateinit var reglages: SharedPreferences
+
+    private val pixelsParMm: Float by lazy { calculerPixelsParMm() }
+
+    private var mode = Mode.STYLO
+
+    // ---------- Stylo ----------
     private lateinit var stylo: Brush
+    private var epaisseurMm = 0.30f
 
-    // Traits en cours : numéro du pointeur (le stylet) → trait.
-    private val traitsEnCours = HashMap<Int, InProgressStrokeId>()
-
-    // Épaisseur en millimètres, de 0,10 à 5,00 mm :
-    // pas de 0,05 mm jusqu'à 2,00 mm (réglage fin), puis pas de 0,25 mm jusqu'à 5,00 mm.
+    // Épaisseur de 0,10 à 5,00 mm : pas de 0,05 mm jusqu'à 2,00 mm, puis pas de 0,25 mm.
     private val nombreDePas = 50 // 38 pas fins + 12 pas larges
 
     private fun mmDepuisCran(cran: Int): Float =
@@ -48,71 +66,79 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
     private fun cranDepuisMm(mm: Float): Int =
         (if (mm <= 2.00f) Math.round((mm - 0.10f) / 0.05f) else 38 + Math.round((mm - 2.00f) / 0.25f))
             .coerceIn(0, nombreDePas)
-    private val epaisseurParDefaut = 0.30f
 
-    // Nombre de pixels dans 1 mm, d'après la densité réelle de l'écran.
-    private val pixelsParMm: Float by lazy {
-        val dpi = resources.displayMetrics.xdpi.takeIf { it > 100f }
-            ?: resources.displayMetrics.densityDpi.toFloat()
-        dpi / 25.4f
-    }
+    // Traits en cours : numéro du pointeur (le stylet) → trait, et trait → outil.
+    private val traitsEnCours = HashMap<Int, InProgressStrokeId>()
+    private val outilsEnCours = HashMap<InProgressStrokeId, Outil>()
+
+    // ---------- Gomme ----------
+    private var gommeParZone = false
+    private var tailleGommeMm = 6f
+    private val rayonGomme: Float get() = tailleGommeMm / 2f * pixelsParMm
+
+    private var pointeurGomme = -1 // numéro du pointeur qui gomme (-1 = personne)
+    private var gommeX = 0f
+    private var gommeY = 0f
+    private val gommeRetires = ArrayList<Trait>()
+    private val gommeAjoutes = LinkedHashSet<Trait>()
+
+    // ---------- Sauvegarde ----------
+    private val fichierPage: File by lazy { File(filesDir, "page.notes") }
+    private val disque = Executors.newSingleThreadExecutor() // écrit le fichier sans bloquer l'écriture
+    private val principal = Handler(Looper.getMainLooper())
+    private val sauverPlusTard = Runnable { sauverMaintenant() }
+    private var modifsNonSauvees = false
+
+    // ---------- Position de la barre ----------
+    private enum class PlaceBarre { HAUT, BAS, LIBRE }
+    private var placeBarre = PlaceBarre.HAUT
+    private var barreX = 0
+    private var barreY = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Petite mémoire de l'app : on y garde la dernière épaisseur choisie.
-        val reglages = getSharedPreferences("reglages", MODE_PRIVATE)
-        val epaisseurDepart = reglages.getFloat("epaisseur_mm", epaisseurParDefaut)
-        changerEpaisseur(epaisseurDepart)
+        // Petite mémoire de l'app : réglages des outils et position de la barre.
+        reglages = getSharedPreferences("reglages", MODE_PRIVATE)
+        epaisseurMm = reglages.getFloat("epaisseur_mm", 0.30f)
+        gommeParZone = reglages.getBoolean("gomme_zone", false)
+        tailleGommeMm = reglages.getFloat("gomme_mm", 6f)
+        placeBarre = runCatching { PlaceBarre.valueOf(reglages.getString("barre_place", "HAUT")!!) }
+            .getOrDefault(PlaceBarre.HAUT)
+        barreX = reglages.getInt("barre_x", 0)
+        barreY = reglages.getInt("barre_y", 0)
+        changerEpaisseur(epaisseurMm)
 
-        page = PageView(this)
+        chargerPage()
+        page.auChangement = {
+            vuePage.invalidate()
+            barre.montrerHistorique(page.peutAnnuler, page.peutRetablir)
+            planifierSauvegarde()
+        }
+
+        vuePage = PageView(this, page)
         encre = InProgressStrokesView(this)
         encre.addFinishedStrokesListener(this)
 
-        // --- Barre d'outils en haut à droite ---
-        val texteEpaisseur = TextView(this).apply {
-            text = formaterMm(epaisseurDepart)
-            setTextColor(Color.DKGRAY)
-            minWidth = (60 * resources.displayMetrics.density).toInt()
+        barre = BarreOutils(this)
+        barre.boutonStylo.setOnClickListener {
+            if (mode == Mode.STYLO) ouvrirPanneau(it, panneauStylo()) else choisirMode(Mode.STYLO)
         }
-        val curseur = SeekBar(this).apply {
-            max = nombreDePas
-            progress = cranDepuisMm(epaisseurDepart)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(barre: SeekBar, valeur: Int, parUtilisateur: Boolean) {
-                    val mm = mmDepuisCran(valeur)
-                    changerEpaisseur(mm)
-                    texteEpaisseur.text = formaterMm(mm)
-                    reglages.edit().putFloat("epaisseur_mm", mm).apply()
-                }
-                override fun onStartTrackingTouch(barre: SeekBar) {}
-                override fun onStopTrackingTouch(barre: SeekBar) {}
-            })
+        barre.boutonGomme.setOnClickListener {
+            if (mode == Mode.GOMME) ouvrirPanneau(it, panneauGomme()) else choisirMode(Mode.GOMME)
         }
-        val boutonEffacer = Button(this).apply {
-            text = "Tout effacer"
-            setOnClickListener { page.toutEffacer() }
-        }
-        val barre = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.argb(230, 245, 245, 245))
-            val marge = (8 * resources.displayMetrics.density).toInt()
-            setPadding(marge, 0, marge, 0)
-            addView(TextView(context).apply { text = "Épaisseur"; setTextColor(Color.DKGRAY) })
-            addView(curseur, LinearLayout.LayoutParams((280 * resources.displayMetrics.density).toInt(), WRAP_CONTENT))
-            addView(texteEpaisseur)
-            addView(boutonEffacer)
-        }
+        barre.boutonAnnuler.setOnClickListener { if (pointeurGomme < 0) page.annuler() }
+        barre.boutonRetablir.setOnClickListener { if (pointeurGomme < 0) page.retablir() }
+        barre.poignee.setOnTouchListener { _, e -> deplacerBarre(e) }
+        barre.montrerMode(mode)
+        barre.montrerHistorique(page.peutAnnuler, page.peutRetablir)
 
         // Empilement : la feuille, puis l'encre en cours par-dessus, puis la barre d'outils.
-        val racine = FrameLayout(this)
-        racine.addView(page, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        racine = FrameLayout(this)
+        racine.addView(vuePage, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         racine.addView(encre, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        racine.addView(
-            barre,
-            FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.END),
-        )
+        racine.addView(barre, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        placerBarre()
         setContentView(racine)
 
         predicteur = MotionEventPredictor.newInstance(encre)
@@ -120,20 +146,216 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
         encre.eagerInit() // prépare le dessin tout de suite : pas de retard au premier trait
     }
 
+    override fun onPause() {
+        super.onPause()
+        sauverMaintenant() // on quitte l'app (ou on change d'appli) : on enregistre tout de suite
+    }
+
+    // ======================= Outils =======================
+
+    private fun choisirMode(nouveau: Mode) {
+        mode = nouveau
+        barre.montrerMode(mode)
+    }
+
     // Recrée le stylo avec une nouvelle épaisseur (les traits déjà écrits ne changent pas).
     private fun changerEpaisseur(mm: Float) {
+        epaisseurMm = mm
         stylo = Brush.createWithColorIntArgb(
-            StockBrushes.pressurePen(), // stylo sensible à la pression
+            Outil.STYLO.famille, // stylo sensible à la pression
             Color.BLACK,
-            mm * pixelsParMm,           // épaisseur, en pixels
-            0.1f,                       // précision du tracé
+            mm * pixelsParMm,    // épaisseur, en pixels
+            0.1f,                // précision du tracé
         )
     }
 
-    private fun formaterMm(mm: Float): String = String.format(Locale.FRANCE, "%.2f mm", mm)
+    private fun formaterMm(mm: Float, decimales: Int = 2): String =
+        String.format(Locale.FRANCE, "%.${decimales}f mm", mm)
 
-    private fun estStylet(e: MotionEvent, index: Int): Boolean =
-        e.getToolType(index) == MotionEvent.TOOL_TYPE_STYLUS
+    // ======================= Panneaux de réglages =======================
+
+    private fun ouvrirPanneau(ancre: View, contenu: View) {
+        val panneau = PopupWindow(contenu, WRAP_CONTENT, WRAP_CONTENT, true)
+        panneau.setBackgroundDrawable(GradientDrawable().apply {
+            setColor(Color.WHITE)
+            cornerRadius = dp(14f).toFloat()
+            setStroke(1, Color.rgb(210, 210, 210))
+        })
+        panneau.elevation = dp(8f).toFloat()
+        panneau.showAsDropDown(ancre, 0, dp(6f))
+    }
+
+    private fun colonne(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        val marge = dp(16f)
+        setPadding(marge, marge, marge, marge)
+    }
+
+    private fun titre(texte: String) = TextView(this).apply {
+        text = texte
+        textSize = 16f
+        setTextColor(Color.rgb(30, 30, 30))
+        setPadding(0, 0, 0, dp(8f))
+    }
+
+    private fun petitTexte(texte: String) = TextView(this).apply {
+        text = texte
+        textSize = 13f
+        setTextColor(Color.GRAY)
+        setPadding(0, dp(10f), 0, 0)
+    }
+
+    /** Une ligne « curseur + valeur affichée ». */
+    private fun ligneCurseur(
+        maximum: Int,
+        depart: Int,
+        texteDe: (Int) -> String,
+        quandChange: (Int) -> Unit,
+    ): LinearLayout {
+        val valeur = TextView(this).apply {
+            text = texteDe(depart)
+            setTextColor(Color.DKGRAY)
+            minWidth = dp(72f)
+        }
+        val curseur = SeekBar(this).apply {
+            max = maximum
+            progress = depart
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(barre: SeekBar, cran: Int, parUtilisateur: Boolean) {
+                    valeur.text = texteDe(cran)
+                    quandChange(cran)
+                }
+                override fun onStartTrackingTouch(barre: SeekBar) {}
+                override fun onStopTrackingTouch(barre: SeekBar) {}
+            })
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(curseur, LinearLayout.LayoutParams(dp(280f), WRAP_CONTENT))
+            addView(valeur)
+        }
+    }
+
+    private fun panneauStylo(): View = colonne().apply {
+        addView(titre("Épaisseur du stylo"))
+        addView(ligneCurseur(nombreDePas, cranDepuisMm(epaisseurMm), { formaterMm(mmDepuisCran(it)) }) { cran ->
+            val mm = mmDepuisCran(cran)
+            changerEpaisseur(mm)
+            reglages.edit().putFloat("epaisseur_mm", mm).apply()
+        })
+    }
+
+    private fun panneauGomme(): View = colonne().apply {
+        addView(titre("Gomme"))
+
+        val choixTraitEntier = RadioButton(context).apply { id = View.generateViewId(); text = "Trait entier" }
+        val choixZone = RadioButton(context).apply { id = View.generateViewId(); text = "Zone" }
+        addView(RadioGroup(context).apply {
+            orientation = RadioGroup.HORIZONTAL
+            addView(choixTraitEntier)
+            addView(choixZone)
+            check(if (gommeParZone) choixZone.id else choixTraitEntier.id)
+            setOnCheckedChangeListener { _, idChoisi ->
+                gommeParZone = idChoisi == choixZone.id
+                reglages.edit().putBoolean("gomme_zone", gommeParZone).apply()
+            }
+        })
+
+        addView(petitTexte("Taille"))
+        // Taille de 1 à 30 mm, de 1 mm en 1 mm.
+        addView(ligneCurseur(29, (tailleGommeMm - 1f).toInt().coerceIn(0, 29), { formaterMm(it + 1f, 0) }) { cran ->
+            tailleGommeMm = cran + 1f
+            reglages.edit().putFloat("gomme_mm", tailleGommeMm).apply()
+        })
+
+        addView(Button(context).apply {
+            text = "Tout effacer la page"
+            setOnClickListener { page.executer(Modif(page.traits.toList(), emptyList())) }
+        })
+        addView(petitTexte("Tout effacer s'annule avec ↶.\nAstuce : maintiens le bouton du S Pen pour gommer."))
+    }
+
+    // ======================= Déplacer la barre =======================
+
+    private var decalageX = 0f
+    private var decalageY = 0f
+    private var barreBouge = false
+
+    private fun deplacerBarre(e: MotionEvent): Boolean {
+        val origine = IntArray(2)
+        racine.getLocationOnScreen(origine)
+        val x = e.rawX - origine[0]
+        val y = e.rawY - origine[1]
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                // Où est le doigt sur la poignée ?
+                decalageX = e.x + barre.paddingLeft
+                decalageY = e.y + barre.poignee.top
+                barreBouge = false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                barreBouge = true
+                placeBarre = PlaceBarre.LIBRE
+                barreX = (x - decalageX).toInt()
+                barreY = (y - decalageY).toInt()
+                placerBarre()
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (barreBouge) {
+                    // Près du bord du haut ou du bas : la barre s'y colle sur toute la largeur.
+                    val aimant = dp(48f)
+                    placeBarre = when {
+                        barreY < aimant -> PlaceBarre.HAUT
+                        barreY + barre.height > racine.height - aimant -> PlaceBarre.BAS
+                        else -> PlaceBarre.LIBRE
+                    }
+                    barreX = barreX.coerceIn(0, maxOf(0, racine.width - barre.width))
+                    barreY = barreY.coerceIn(0, maxOf(0, racine.height - barre.height))
+                    placerBarre()
+                    reglages.edit()
+                        .putString("barre_place", placeBarre.name)
+                        .putInt("barre_x", barreX)
+                        .putInt("barre_y", barreY)
+                        .apply()
+                }
+            }
+        }
+        return true
+    }
+
+    private fun placerBarre() {
+        val lp = barre.layoutParams as FrameLayout.LayoutParams
+        when (placeBarre) {
+            PlaceBarre.HAUT, PlaceBarre.BAS -> {
+                lp.width = MATCH_PARENT
+                lp.gravity = if (placeBarre == PlaceBarre.HAUT) Gravity.TOP else Gravity.BOTTOM
+                lp.leftMargin = 0
+                lp.topMargin = 0
+            }
+            PlaceBarre.LIBRE -> {
+                lp.width = WRAP_CONTENT
+                lp.gravity = Gravity.TOP or Gravity.START
+                lp.leftMargin = barreX
+                lp.topMargin = barreY
+            }
+        }
+        barre.layoutParams = lp
+        barre.arrondir(placeBarre == PlaceBarre.LIBRE)
+    }
+
+    // ======================= Toucher : écrire ou gommer =======================
+
+    private fun estStylet(e: MotionEvent, index: Int): Boolean {
+        val type = e.getToolType(index)
+        return type == MotionEvent.TOOL_TYPE_STYLUS || type == MotionEvent.TOOL_TYPE_ERASER
+    }
+
+    /** Gomme si l'outil « Gomme » est choisi, ou si on maintient le bouton du S Pen. */
+    private fun doitGommer(e: MotionEvent, index: Int): Boolean =
+        mode == Mode.GOMME ||
+            e.getToolType(index) == MotionEvent.TOOL_TYPE_ERASER ||
+            (e.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
 
     private fun gererToucher(vue: View, e: MotionEvent): Boolean {
         predicteur.record(e)
@@ -144,12 +366,28 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
                 if (estStylet(e, index)) {
                     vue.requestUnbufferedDispatch(e) // reçoit chaque point du stylet sans attendre
                     val id = e.getPointerId(index)
-                    traitsEnCours[id] = encre.startStroke(e, id, stylo)
+                    if (doitGommer(e, index)) {
+                        if (pointeurGomme < 0) commencerGomme(id, e.getX(index), e.getY(index))
+                    } else {
+                        val trait = encre.startStroke(e, id, stylo)
+                        traitsEnCours[id] = trait
+                        outilsEnCours[trait] = Outil.STYLO
+                    }
                 }
             }
 
-            // Le stylet bouge : on prolonge le trait (avec la prédiction).
+            // Le stylet bouge : on gomme, ou on prolonge le trait (avec la prédiction).
             MotionEvent.ACTION_MOVE -> {
+                if (pointeurGomme >= 0) {
+                    val index = e.findPointerIndex(pointeurGomme)
+                    if (index >= 0) {
+                        for (h in 0 until e.historySize) {
+                            gommerVers(e.getHistoricalX(index, h), e.getHistoricalY(index, h))
+                        }
+                        gommerVers(e.getX(index), e.getY(index))
+                        vuePage.montrerGomme(gommeX, gommeY, rayonGomme)
+                    }
+                }
                 if (traitsEnCours.isNotEmpty()) {
                     val prediction = predicteur.predict()
                     try {
@@ -164,13 +402,15 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
                 }
             }
 
-            // Un pointeur se lève : on termine son trait.
+            // Un pointeur se lève : on termine son trait, ou le geste de gomme.
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 val id = e.getPointerId(e.actionIndex)
+                if (id == pointeurGomme) finirGomme()
                 val trait = traitsEnCours.remove(id)
                 if (trait != null) {
                     if ((e.flags and MotionEvent.FLAG_CANCELED) != 0) {
                         encre.cancelStroke(trait, e)
+                        outilsEnCours.remove(trait)
                     } else {
                         encre.finishStroke(e, id, trait)
                     }
@@ -179,16 +419,121 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
 
             // Le système annule le geste : on annule les traits en cours.
             MotionEvent.ACTION_CANCEL -> {
-                for (trait in traitsEnCours.values) encre.cancelStroke(trait, e)
+                finirGomme()
+                for (trait in traitsEnCours.values) {
+                    encre.cancelStroke(trait, e)
+                    outilsEnCours.remove(trait)
+                }
                 traitsEnCours.clear()
             }
         }
         return true
     }
 
-    // Appelé quand des traits sont terminés : on les donne à la feuille.
+    // Appelé quand des traits sont terminés : on les range dans la page.
     override fun onStrokesFinished(strokes: Map<InProgressStrokeId, Stroke>) {
-        page.ajouterTraits(strokes.values)
+        for ((id, stroke) in strokes) {
+            val outil = outilsEnCours.remove(id) ?: Outil.STYLO
+            page.executer(Modif(emptyList(), listOf(Trait(stroke, outil, page.nouvelOrdre()))))
+        }
         encre.removeFinishedStrokes(strokes.keys)
+    }
+
+    // ======================= Gomme =======================
+
+    private fun commencerGomme(pointeur: Int, x: Float, y: Float) {
+        pointeurGomme = pointeur
+        gommeRetires.clear()
+        gommeAjoutes.clear()
+        gommeX = x
+        gommeY = y
+        gommerEn(x, y)
+        vuePage.montrerGomme(x, y, rayonGomme)
+    }
+
+    /** Fait glisser la gomme jusqu'à (x, y), par petits pas pour ne rien sauter. */
+    private fun gommerVers(x: Float, y: Float) {
+        val distance = hypot(x - gommeX, y - gommeY)
+        val pas = maxOf(rayonGomme / 2f, 1f)
+        val nombre = ceil(distance / pas).toInt()
+        for (k in 1..nombre) {
+            val t = k.toFloat() / nombre
+            gommerEn(gommeX + t * (x - gommeX), gommeY + t * (y - gommeY))
+        }
+        gommeX = x
+        gommeY = y
+    }
+
+    private fun gommerEn(x: Float, y: Float) {
+        val rayon = rayonGomme
+        var change = false
+        for (t in page.traits.toList()) {
+            val restes: List<Trait> = when {
+                gommeParZone -> t.decouper(x, y, rayon) ?: continue
+                t.estTouche(x, y, rayon) -> emptyList()
+                else -> continue
+            }
+            page.remplacer(t, restes)
+            // Un morceau créé pendant ce même geste puis gommé : il n'a jamais vraiment existé.
+            if (!gommeAjoutes.remove(t)) gommeRetires.add(t)
+            gommeAjoutes.addAll(restes)
+            change = true
+        }
+        if (change) vuePage.invalidate()
+    }
+
+    /** Fin du geste : tout ce qui a été gommé s'annule d'un seul coup avec ↶. */
+    private fun finirGomme() {
+        if (pointeurGomme < 0) return
+        pointeurGomme = -1
+        vuePage.cacherGomme()
+        page.memoriser(Modif(gommeRetires.toList(), gommeAjoutes.toList()))
+        gommeRetires.clear()
+        gommeAjoutes.clear()
+    }
+
+    // ======================= Sauvegarde =======================
+
+    private fun chargerPage() {
+        val secours = File(fichierPage.path + ".bak")
+        val lus = try {
+            Sauvegarde.lire(fichierPage)
+        } catch (erreur: Exception) {
+            // Fichier abîmé : on le met de côté (sans l'effacer) et on essaie la copie de secours.
+            fichierPage.renameTo(File(filesDir, "page-abimee-${System.currentTimeMillis()}.notes"))
+            try {
+                Sauvegarde.lire(secours)?.also {
+                    Toast.makeText(this, "Page récupérée depuis la copie de secours", Toast.LENGTH_LONG).show()
+                }
+            } catch (erreur2: Exception) {
+                Toast.makeText(this, "Impossible de relire la page enregistrée", Toast.LENGTH_LONG).show()
+                null
+            }
+        }
+        if (lus != null) page.charger(lus)
+    }
+
+    private fun planifierSauvegarde() {
+        modifsNonSauvees = true
+        principal.removeCallbacks(sauverPlusTard)
+        principal.postDelayed(sauverPlusTard, 1000) // 1 s après la dernière modification
+    }
+
+    private fun sauverMaintenant() {
+        principal.removeCallbacks(sauverPlusTard)
+        if (!modifsNonSauvees) return
+        modifsNonSauvees = false
+        val copie = ArrayList(page.traits)
+        val ppm = pixelsParMm
+        disque.execute {
+            try {
+                Sauvegarde.ecrire(fichierPage, copie, ppm)
+            } catch (erreur: Exception) {
+                principal.post {
+                    modifsNonSauvees = true
+                    Toast.makeText(this, "La sauvegarde a échoué : ${erreur.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
     }
 }

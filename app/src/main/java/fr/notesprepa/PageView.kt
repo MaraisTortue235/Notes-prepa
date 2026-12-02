@@ -7,16 +7,14 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.view.View
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
-import androidx.ink.strokes.Stroke
 
 /**
- * La feuille : un fond blanc à petits carreaux (5 × 5 mm)
- * et les traits déjà terminés.
+ * La feuille : un fond blanc à petits carreaux (5 × 5 mm) et les traits terminés de la [page].
+ * Le surligneur est dessiné en premier, pour passer sous l'encre.
  * (Les traits en train d'être écrits sont dessinés par une autre vue, posée par-dessus.)
  */
-class PageView(context: Context) : View(context) {
+class PageView(context: Context, private val page: Page) : View(context) {
 
-    private val traits = ArrayList<Stroke>()
     private val rendu = CanvasStrokeRenderer.create()
     private val identite = Matrix()
 
@@ -25,24 +23,33 @@ class PageView(context: Context) : View(context) {
         strokeWidth = 1f
     }
 
-    // 5 mm en pixels, d'après la densité réelle de l'écran (points par pouce ; 1 pouce = 25,4 mm).
-    private val pasGrille: Float = run {
-        val dpi = resources.displayMetrics.xdpi.takeIf { it > 100f }
-            ?: resources.displayMetrics.densityDpi.toFloat()
-        dpi / 25.4f * 5f
+    // Le cercle qui montre où est la gomme.
+    private val crayonGomme = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = context.dp(1.5f).toFloat()
+        color = Color.argb(160, 90, 90, 90)
     }
+    private var gommeVisible = false
+    private var gommeX = 0f
+    private var gommeY = 0f
+    private var gommeRayon = 0f
+
+    private val pasGrille: Float = context.calculerPixelsParMm() * 5f
 
     init {
         setBackgroundColor(Color.WHITE)
     }
 
-    fun ajouterTraits(nouveaux: Collection<Stroke>) {
-        traits.addAll(nouveaux)
-        invalidate() // redemande un dessin de la vue
+    fun montrerGomme(x: Float, y: Float, rayon: Float) {
+        gommeVisible = true
+        gommeX = x
+        gommeY = y
+        gommeRayon = rayon
+        invalidate()
     }
 
-    fun toutEffacer() {
-        traits.clear()
+    fun cacherGomme() {
+        gommeVisible = false
         invalidate()
     }
 
@@ -62,8 +69,10 @@ class PageView(context: Context) : View(context) {
             y += pasGrille
         }
 
-        for (trait in traits) {
-            rendu.draw(canvas, trait, identite)
-        }
+        val traits = page.traits
+        for (t in traits) if (t.outil == Outil.SURLIGNEUR) rendu.draw(canvas, t.stroke, identite)
+        for (t in traits) if (t.outil != Outil.SURLIGNEUR) rendu.draw(canvas, t.stroke, identite)
+
+        if (gommeVisible) canvas.drawCircle(gommeX, gommeY, gommeRayon, crayonGomme)
     }
 }
