@@ -28,7 +28,7 @@ enum class Outil(val code: Int) {
 }
 
 /**
- * Un trait posé sur la page.
+ * Un trait posé sur la page. Ses points et son épaisseur sont en millimètres de la feuille (depuis la V3.1).
  * - [stroke] : le trait de la bibliothèque d'encre (sa forme, sa couleur, son épaisseur).
  * - [ordre] : sert à garder l'ordre d'écriture (utile pour annuler/rétablir).
  * On garde aussi la liste des points et un rectangle qui entoure le trait,
@@ -85,6 +85,10 @@ class Trait(val stroke: Stroke, val outil: Outil, val ordre: Double) {
             stroke.inputs,
         ).also { strokeClair = it }
     }
+
+    /** Le rectangle qui entoure le trait croise-t-il le rectangle (g, h, d, b) ? (pour ne dessiner que le visible) */
+    fun croise(g: Float, h: Float, d: Float, b: Float): Boolean =
+        droite >= g && gauche <= d && bas >= h && haut <= b
 
     /** La gomme (un disque de centre (cx, cy) et de rayon [rayon]) touche-t-elle ce trait ? */
     fun estTouche(cx: Float, cy: Float, rayon: Float): Boolean {

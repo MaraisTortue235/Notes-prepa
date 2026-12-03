@@ -3,10 +3,12 @@ package fr.notesprepa
 import android.app.Activity
 import android.content.SharedPreferences
 import android.graphics.Color
+import android.graphics.PointF
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -34,7 +36,8 @@ import androidx.ink.strokes.Stroke
 import androidx.input.motionprediction.MotionEventPredictor
 
 /**
- * V2.3 : une page où l'on écrit au S Pen, sauvegardée automatiquement.
+ * V3.1 : une page où l'on écrit au S Pen, sauvegardée automatiquement.
+ * - Le doigt fait défiler la page ; deux doigts zooment (de 50 % à 1 000 %). Double appui du doigt = 100 %.
  * - Barre d'outils : stylo, surligneur, gomme (trait entier ou zone), annuler, rétablir,
  *   cases de couleur (appui long = changer la couleur), 2 épaisseurs préréglées (appui long = enregistrer).
  *   📄 = style de la page : carreaux, lignes, points ou vierge, espacement, couleur du fond.
@@ -107,10 +110,13 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
     // ---------- Gomme ----------
     private var gommeParZone = false
     private var tailleGommeMm = 6f
-    private val rayonGomme: Float get() = tailleGommeMm / 2f * pixelsParMm
+    // La gomme garde la même taille à l'écran quel que soit le zoom :
+    // en pixels d'écran pour le cercle, en mm de la feuille pour effacer.
+    private val rayonGommeEcran: Float get() = tailleGommeMm / 2f * pixelsParMm
+    private val rayonGommeMm: Float get() = tailleGommeMm / 2f / vuePage.zoom
 
     private var pointeurGomme = -1 // numéro du pointeur qui gomme (-1 = personne)
-    private var gommeX = 0f
+    private var gommeX = 0f // position de la gomme sur la feuille, en mm
     private var gommeY = 0f
     private val gommeRetires = ArrayList<Trait>()
     private val gommeAjoutes = LinkedHashSet<Trait>()
@@ -160,6 +166,12 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
         }
 
         vuePage = PageView(this, page)
+        // On retrouve le zoom et la position d'avant (ajustés quand l'écran aura sa taille).
+        vuePage.regler(
+            reglages.getFloat("zoom", 1f),
+            reglages.getFloat("decalage_x", 0f),
+            reglages.getFloat("decalage_y", 0f),
+        )
         encre = InProgressStrokesView(this)
         encre.addFinishedStrokesListener(this)
 
@@ -214,6 +226,9 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
         racine.addView(vuePage, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         racine.addView(encre, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         racine.addView(barre, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        racine.addView(indicateurZoom, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+            gravity = Gravity.CENTER
+        })
         placerBarre()
         setContentView(racine)
 
@@ -222,9 +237,16 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
         encre.eagerInit() // prépare le dessin tout de suite : pas de retard au premier trait
     }
 
+    /** Le survol du stylet (sans toucher l'écran) passe par ici : on le note, pour ignorer la paume. */
+    override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
+        noterSurvol(ev)
+        return super.dispatchGenericMotionEvent(ev)
+    }
+
     override fun onPause() {
         super.onPause()
         sauverMaintenant() // on quitte l'app (ou on change d'appli) : on enregistre tout de suite
+        enregistrerCamera()
     }
 
     // ======================= Outils =======================
@@ -266,15 +288,20 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
     }
 
     // Recrée le stylo avec une nouvelle épaisseur (les traits déjà écrits ne changent pas).
+    // Les traits sont en mm de la feuille : l'épaisseur aussi.
+    // (La précision du tracé est ajustée au zoom au début de chaque trait.)
     private fun changerEpaisseur(mm: Float) {
         epaisseurMm = mm
         stylo = Brush.createWithColorIntArgb(
             Outil.STYLO.famille, // stylo sensible à la pression
             couleurStylo,
-            mm * pixelsParMm,    // épaisseur, en pixels
-            0.1f,                // précision du tracé
+            mm,                  // épaisseur, en mm
+            0.01f,               // précision du tracé, en mm
         )
     }
+
+    /** Précision du tracé (en mm) : environ 0,1 pixel d'écran, quel que soit le zoom. */
+    private fun precisionActuelle(): Float = 0.1f / (pixelsParMm * vuePage.zoom)
 
     // Recrée le surligneur : sa couleur, rendue transparente selon l'opacité choisie.
     private fun refaireSurligneur() {
@@ -282,8 +309,8 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
         surligneur = Brush.createWithColorIntArgb(
             Outil.SURLIGNEUR.famille,
             (couleurSurligneur and 0xFFFFFF) or (alpha shl 24),
-            surligneurMm * pixelsParMm,
-            0.1f,
+            surligneurMm, // en mm
+            0.01f,
         )
     }
 
@@ -679,17 +706,25 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
                 val index = e.actionIndex
                 if (estStylet(e, index)) {
                     vue.requestUnbufferedDispatch(e) // reçoit chaque point du stylet sans attendre
+                    if (gesteActif) finirGeste(false) // le stylet a la priorité sur les doigts
+                    dernierStylet = e.eventTime
                     val id = e.getPointerId(index)
                     if (doitGommer(e, index)) {
                         if (pointeurGomme < 0) commencerGomme(id, e.getX(index), e.getY(index))
-                    } else {
+                    } else if (vuePage.surLaFeuille(e.getX(index), e.getY(index))) {
                         val outil = if (mode == Mode.SURLIGNEUR) Outil.SURLIGNEUR else Outil.STYLO
-                        val pinceau = if (outil == Outil.SURLIGNEUR) surligneur else stylo
-                        val trait = encre.startStroke(e, id, pinceauAffiche(pinceau, outil))
+                        val pinceau = (if (outil == Outil.SURLIGNEUR) surligneur else stylo)
+                            .copy(epsilon = precisionActuelle())
+                        // La bibliothèque d'encre convertit elle-même les points de l'écran en mm de la feuille.
+                        val trait = encre.startStroke(
+                            e, id, pinceauAffiche(pinceau, outil), vuePage.matriceEcranVersFeuille(),
+                        )
                         traitsEnCours[id] = trait
                         outilsEnCours[trait] = outil
                         pinceauxReels[trait] = pinceau
                     }
+                } else {
+                    poserDoigt(e, index)
                 }
             }
 
@@ -702,9 +737,11 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
                             gommerVers(e.getHistoricalX(index, h), e.getHistoricalY(index, h))
                         }
                         gommerVers(e.getX(index), e.getY(index))
-                        vuePage.montrerGomme(gommeX, gommeY, rayonGomme)
+                        vuePage.montrerGomme(e.getX(index), e.getY(index), rayonGommeEcran)
                     }
                 }
+                if (traitsEnCours.isNotEmpty() || pointeurGomme >= 0) dernierStylet = e.eventTime
+                if (gesteActif) bougerDoigts(e)
                 if (traitsEnCours.isNotEmpty()) {
                     val prediction = predicteur.predict()
                     try {
@@ -722,6 +759,8 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
             // Un pointeur se lève : on termine son trait, ou le geste de gomme.
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 val id = e.getPointerId(e.actionIndex)
+                if (estStylet(e, e.actionIndex)) dernierStylet = e.eventTime
+                if (doigts.containsKey(id)) leverDoigt(e, id)
                 if (id == pointeurGomme) finirGomme()
                 val trait = traitsEnCours.remove(id)
                 if (trait != null) {
@@ -737,6 +776,7 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
 
             // Le système annule le geste : on annule les traits en cours.
             MotionEvent.ACTION_CANCEL -> {
+                if (gesteActif) annulerGeste() // souvent la paume, reconnue trop tard par la tablette
                 finirGomme()
                 for (trait in traitsEnCours.values) {
                     encre.cancelStroke(trait, e)
@@ -762,22 +802,217 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
         encre.removeFinishedStrokes(strokes.keys)
     }
 
+    // ======================= Doigts : défiler et zoomer =======================
+    //
+    // Un doigt fait glisser la feuille, deux doigts zooment (pincer / écarter).
+    // Pour ne pas confondre la paume avec un doigt, on ignore les doigts :
+    // - pendant que le stylet écrit ou gomme ;
+    // - quand le stylet survole l'écran (la main est alors posée), et juste après qu'il l'a quitté.
+    // Si la tablette annule le geste après coup (paume reconnue en retard), la feuille revient à sa place.
+
+    private val doigts = LinkedHashMap<Int, PointF>() // numéro du doigt → position à l'écran
+    private var gesteActif = false
+
+    // La caméra au début du geste (pour revenir en arrière si le geste est annulé).
+    private var zoomAvantGeste = 1f
+    private var dxAvantGeste = 0f
+    private var dyAvantGeste = 0f
+
+    // Repère du geste : la caméra et la position des doigts quand le nombre de doigts a changé.
+    private var refZoom = 1f
+    private var refDx = 0f
+    private var refDy = 0f
+    private var refCx = 0f
+    private var refCy = 0f
+    private var refEcart = 0f
+
+    // Pour reconnaître un double appui du doigt (= revenir à 100 %).
+    private var debutGeste = 0L
+    private var gesteABouge = false
+    private var plusieursDoigts = false
+    private var dernierAppui = 0L
+    private var dernierAppuiX = 0f
+    private var dernierAppuiY = 0f
+
+    // Le stylet : survole-t-il l'écran ? quand l'a-t-on vu pour la dernière fois ?
+    private var styletSurvole = false
+    private var dernierSurvol = 0L
+    private var dernierStylet = 0L
+
+    private fun noterSurvol(e: MotionEvent) {
+        if (!estStylet(e, 0)) return
+        when (e.actionMasked) {
+            MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> styletSurvole = true
+            MotionEvent.ACTION_HOVER_EXIT -> styletSurvole = false
+        }
+        dernierSurvol = e.eventTime
+        dernierStylet = e.eventTime
+    }
+
+    private fun doigtAccepte(e: MotionEvent): Boolean {
+        if (traitsEnCours.isNotEmpty() || pointeurGomme >= 0) return false
+        val maintenant = e.eventTime
+        // Survol récent (si la tablette oublie de signaler la fin du survol, on ne bloque pas plus de 2 s).
+        if (styletSurvole && maintenant - dernierSurvol < 2000) return false
+        return maintenant - dernierStylet > 250
+    }
+
+    private fun poserDoigt(e: MotionEvent, index: Int) {
+        if (!gesteActif) {
+            if (!doigtAccepte(e)) return
+            gesteActif = true
+            zoomAvantGeste = vuePage.zoom
+            dxAvantGeste = vuePage.decalageX
+            dyAvantGeste = vuePage.decalageY
+            debutGeste = e.eventTime
+            gesteABouge = false
+            plusieursDoigts = false
+        }
+        doigts[e.getPointerId(index)] = PointF(e.getX(index), e.getY(index))
+        if (doigts.size > 1) plusieursDoigts = true
+        prendreRepere()
+    }
+
+    /** Repart de la position actuelle (quand un doigt se pose ou se lève). */
+    private fun prendreRepere() {
+        refZoom = vuePage.zoom
+        refDx = vuePage.decalageX
+        refDy = vuePage.decalageY
+        val deux = doigts.values.take(2)
+        refCx = deux.map { it.x }.average().toFloat()
+        refCy = deux.map { it.y }.average().toFloat()
+        refEcart = if (deux.size == 2) hypot(deux[0].x - deux[1].x, deux[0].y - deux[1].y) else 0f
+    }
+
+    private fun bougerDoigts(e: MotionEvent) {
+        for ((id, position) in doigts) {
+            val index = e.findPointerIndex(id)
+            if (index >= 0) position.set(e.getX(index), e.getY(index))
+        }
+        val deux = doigts.values.take(2)
+        if (deux.isEmpty()) return
+        val cx = deux.map { it.x }.average().toFloat()
+        val cy = deux.map { it.y }.average().toFloat()
+        val ecart = if (deux.size == 2) hypot(deux[0].x - deux[1].x, deux[0].y - deux[1].y) else 0f
+
+        // Nouveau zoom : proportionnel à l'écart entre les deux doigts.
+        var z = refZoom
+        if (deux.size == 2 && refEcart > 0f && ecart > 0f) z = refZoom * ecart / refEcart
+        z = z.coerceIn(PageView.ZOOM_MIN, PageView.ZOOM_MAX)
+
+        // Le point de la feuille qui était sous les doigts au départ doit rester sous les doigts.
+        val fx = (refCx - refDx) / refZoom
+        val fy = (refCy - refDy) / refZoom
+        vuePage.regler(z, cx - fx * z, cy - fy * z)
+
+        if (hypot(cx - refCx, cy - refCy) > dp(10f) || z != refZoom) gesteABouge = true
+        if (deux.size == 2) montrerZoom()
+    }
+
+    private fun leverDoigt(e: MotionEvent, id: Int) {
+        if ((e.flags and MotionEvent.FLAG_CANCELED) != 0) {
+            annulerGeste() // la tablette dit que ce n'était pas un vrai doigt (paume)
+            return
+        }
+        doigts.remove(id)
+        if (doigts.isEmpty()) finirGeste(true, e.eventTime, e.getX(e.actionIndex), e.getY(e.actionIndex))
+        else prendreRepere()
+    }
+
+    /** Fin du geste. [normal] = les doigts se sont levés (sinon : interrompu par le stylet). */
+    private fun finirGeste(normal: Boolean, quand: Long = 0L, x: Float = 0f, y: Float = 0f) {
+        gesteActif = false
+        doigts.clear()
+        if (normal) {
+            // Près de 100 % : on se cale pile sur 100 % (comme dans Samsung Notes).
+            val z = vuePage.zoom
+            if (z != 1f && Math.abs(z - 1f) < 0.06f) zoomerAutourDe(1f, vuePage.width / 2f, vuePage.height / 2f)
+
+            // Un appui bref sans bouger, deux fois de suite au même endroit = retour à 100 %.
+            val appui = !gesteABouge && !plusieursDoigts && quand - debutGeste < 250
+            if (appui) {
+                if (quand - dernierAppui < 350 && hypot(x - dernierAppuiX, y - dernierAppuiY) < dp(40f)) {
+                    vuePage.regler(1f, 0f, 0f)
+                    montrerZoom()
+                    dernierAppui = 0L
+                } else {
+                    dernierAppui = quand
+                    dernierAppuiX = x
+                    dernierAppuiY = y
+                }
+            } else dernierAppui = 0L
+        }
+        enregistrerCamera()
+        principal.removeCallbacks(cacherZoom)
+        principal.postDelayed(cacherZoom, 900)
+    }
+
+    /** Le geste n'était pas voulu (paume) : la feuille revient où elle était. */
+    private fun annulerGeste() {
+        gesteActif = false
+        doigts.clear()
+        vuePage.regler(zoomAvantGeste, dxAvantGeste, dyAvantGeste)
+        principal.removeCallbacks(cacherZoom)
+        indicateurZoom.visibility = View.GONE
+    }
+
+    /** Change le zoom en gardant immobile le point (cx, cy) de l'écran. */
+    private fun zoomerAutourDe(z: Float, cx: Float, cy: Float) {
+        val fx = (cx - vuePage.decalageX) / vuePage.zoom
+        val fy = (cy - vuePage.decalageY) / vuePage.zoom
+        vuePage.regler(z, cx - fx * z, cy - fy * z)
+    }
+
+    private fun enregistrerCamera() {
+        reglages.edit()
+            .putFloat("zoom", vuePage.zoom)
+            .putFloat("decalage_x", vuePage.decalageX)
+            .putFloat("decalage_y", vuePage.decalageY)
+            .apply()
+    }
+
+    /** La petite étiquette « 150 % » au milieu de l'écran, pendant qu'on zoome. */
+    private val indicateurZoom: TextView by lazy {
+        TextView(this).apply {
+            textSize = 18f
+            setTextColor(Color.WHITE)
+            val marge = dp(14f)
+            setPadding(marge, dp(8f), marge, dp(8f))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(190, 40, 40, 40))
+                cornerRadius = dp(20f).toFloat()
+            }
+            visibility = View.GONE
+        }
+    }
+    private val cacherZoom = Runnable { indicateurZoom.visibility = View.GONE }
+
+    private fun montrerZoom() {
+        indicateurZoom.text = "${Math.round(vuePage.zoom * 100)} %"
+        indicateurZoom.visibility = View.VISIBLE
+        principal.removeCallbacks(cacherZoom)
+        if (!gesteActif) principal.postDelayed(cacherZoom, 900)
+    }
+
     // ======================= Gomme =======================
 
-    private fun commencerGomme(pointeur: Int, x: Float, y: Float) {
+    /** (xEcran, yEcran) : où le stylet touche l'écran, en pixels. */
+    private fun commencerGomme(pointeur: Int, xEcran: Float, yEcran: Float) {
         pointeurGomme = pointeur
         gommeRetires.clear()
         gommeAjoutes.clear()
+        val (x, y) = vuePage.versFeuille(xEcran, yEcran)
         gommeX = x
         gommeY = y
         gommerEn(x, y)
-        vuePage.montrerGomme(x, y, rayonGomme)
+        vuePage.montrerGomme(xEcran, yEcran, rayonGommeEcran)
     }
 
-    /** Fait glisser la gomme jusqu'à (x, y), par petits pas pour ne rien sauter. */
-    private fun gommerVers(x: Float, y: Float) {
+    /** Fait glisser la gomme jusqu'au point (xEcran, yEcran) de l'écran, par petits pas pour ne rien sauter. */
+    private fun gommerVers(xEcran: Float, yEcran: Float) {
+        val (x, y) = vuePage.versFeuille(xEcran, yEcran)
         val distance = hypot(x - gommeX, y - gommeY)
-        val pas = maxOf(rayonGomme / 2f, 1f)
+        val pas = maxOf(rayonGommeMm / 2f, 0.01f)
         val nombre = ceil(distance / pas).toInt()
         for (k in 1..nombre) {
             val t = k.toFloat() / nombre
@@ -787,8 +1022,9 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
         gommeY = y
     }
 
+    /** Gomme autour du point (x, y) de la feuille, en mm. */
     private fun gommerEn(x: Float, y: Float) {
-        val rayon = rayonGomme
+        val rayon = rayonGommeMm
         var change = false
         for (t in page.traits.toList()) {
             val restes: List<Trait> = when {
@@ -833,7 +1069,12 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
                 null
             }
         }
-        if (lus != null) page.charger(lus.traits, lus.fond)
+        if (lus != null) {
+            page.charger(lus.traits, lus.fond)
+            // Ancienne page en pixels, convertie en mm : on l'enregistre dans le nouveau format
+            // (l'ancien fichier reste dans la copie de secours « .bak »).
+            if (lus.converti) planifierSauvegarde()
+        }
     }
 
     private fun planifierSauvegarde() {
@@ -848,10 +1089,9 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
         modifsNonSauvees = false
         val copie = ArrayList(page.traits)
         val fond = page.fond
-        val ppm = pixelsParMm
         disque.execute {
             try {
-                Sauvegarde.ecrire(fichierPage, copie, fond, ppm)
+                Sauvegarde.ecrire(fichierPage, copie, fond)
             } catch (erreur: Exception) {
                 principal.post {
                     modifsNonSauvees = true

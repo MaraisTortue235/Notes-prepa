@@ -5,8 +5,10 @@ App Android de prise de notes manuscrites au S Pen (Galaxy Tab S7), faite avec C
 **Télécharger la dernière version :**
 https://github.com/MaraisTortue235/Notes-prepa/releases/latest/download/notes-prepa.apk
 
-## Version actuelle : V2.3
+## Version actuelle : V3.1
 Une page à petits carreaux où l'on écrit au S Pen, **enregistrée automatiquement** sur la tablette.
+- **Zoom à deux doigts** (de 50 % à 1 000 %) et **défilement au doigt** ; double appui du doigt = retour à 100 %.
+  Les traits sont enregistrés en millimètres (les anciennes pages sont converties toutes seules).
 - Barre d'outils : stylo, surligneur (sous l'encre, épaisseur et opacité réglables), gomme (trait entier ou zone, « Tout effacer »), annuler ↶ / rétablir ↷.
 - Cases de couleur dans la barre, propres à chaque outil (stylo et surligneur ; 1 à 8, 3 par défaut) : appui court = choisir, appui long = changer la couleur (échantillons, spectre, code hexa, couleurs récentes).
 - 2 épaisseurs préréglées : appui court = appliquer, appui long = enregistrer l'épaisseur actuelle.

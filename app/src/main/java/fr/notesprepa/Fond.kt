@@ -58,30 +58,47 @@ fun couleurAffichee(couleur: Int, fondSombre: Boolean): Int {
     return (couleur and 0xFF000000.toInt()) or 0x00EBEBEB
 }
 
-/** Dessine le motif du fond sur toute la surface (grille, lignes ou points). */
-fun dessinerMotif(canvas: Canvas, fond: Fond, largeur: Float, hauteur: Float, pas: Float, pinceau: Paint) {
+/**
+ * Dessine le motif du fond (grille, lignes ou points) sur la feuille.
+ * - [feuille] : le rectangle de la feuille à l'écran (il bouge avec le zoom et le défilement) ;
+ * - [visible] : la partie de l'écran à dessiner (on ne dessine pas ce qui est hors de l'écran) ;
+ * - [pas] : l'écart entre deux lignes, en pixels d'écran.
+ */
+fun dessinerMotif(canvas: Canvas, fond: Fond, feuille: RectF, visible: RectF, pas: Float, pinceau: Paint) {
     if (pas < 2f) return
+    // Partie de la feuille réellement à l'écran.
+    val gauche = maxOf(feuille.left, visible.left)
+    val haut = maxOf(feuille.top, visible.top)
+    val droite = minOf(feuille.right, visible.right)
+    val bas = minOf(feuille.bottom, visible.bottom)
+    if (gauche >= droite || haut >= bas) return
+
+    // Première ligne visible : la k-ième après le bord de la feuille (k ≥ 1).
+    fun premiere(bord: Float, debut: Float): Float =
+        bord + pas * maxOf(1f, Math.ceil(((debut - bord) / pas).toDouble()).toFloat())
+
     pinceau.color = fond.couleurMotif
+    pinceau.style = Paint.Style.FILL
     when (fond.modele) {
         Modele.VIERGE -> {}
         Modele.CARREAUX -> {
             pinceau.strokeWidth = 1f
-            var x = pas
-            while (x < largeur) { canvas.drawLine(x, 0f, x, hauteur, pinceau); x += pas }
-            var y = pas
-            while (y < hauteur) { canvas.drawLine(0f, y, largeur, y, pinceau); y += pas }
+            var x = premiere(feuille.left, gauche)
+            while (x < droite) { canvas.drawLine(x, haut, x, bas, pinceau); x += pas }
+            var y = premiere(feuille.top, haut)
+            while (y < bas) { canvas.drawLine(gauche, y, droite, y, pinceau); y += pas }
         }
         Modele.LIGNES -> {
             pinceau.strokeWidth = 1f
-            var y = pas
-            while (y < hauteur) { canvas.drawLine(0f, y, largeur, y, pinceau); y += pas }
+            var y = premiere(feuille.top, haut)
+            while (y < bas) { canvas.drawLine(gauche, y, droite, y, pinceau); y += pas }
         }
         Modele.POINTS -> {
             val rayon = maxOf(1.2f, pas * 0.05f)
-            var y = pas
-            while (y < hauteur) {
-                var x = pas
-                while (x < largeur) { canvas.drawCircle(x, y, rayon, pinceau); x += pas }
+            var y = premiere(feuille.top, haut)
+            while (y < bas) {
+                var x = premiere(feuille.left, gauche)
+                while (x < droite) { canvas.drawCircle(x, y, rayon, pinceau); x += pas }
                 y += pas
             }
         }
@@ -106,8 +123,7 @@ class VignetteModele(context: Context, val modele: Modele) : View(context) {
         canvas.save()
         canvas.clipRect(cadre)
         canvas.drawColor(couleurFond)
-        canvas.translate(cadre.left, cadre.top)
-        dessinerMotif(canvas, fond, cadre.width(), cadre.height(), cadre.width() / 8f, pinceau)
+        dessinerMotif(canvas, fond, cadre, cadre, cadre.width() / 8f, pinceau)
         canvas.restore()
         pinceau.style = Paint.Style.STROKE
         pinceau.strokeWidth = context.dp(if (choisie) 3f else 1f).toFloat()
