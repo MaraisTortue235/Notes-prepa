@@ -75,6 +75,9 @@ class PageView(context: Context, private val page: Page) : View(context) {
     /** La hauteur (en mm) de la note qui se trouve en haut de l'écran (sous la petite marge). */
     val hautVisibleMm: Float get() = (marge - decalageY) / (pixelsParMm * zoom)
 
+    /** Défilement continu : place libre sous le dernier trait = la hauteur de l'écran (en mm). */
+    private val placeEnBasMm: Float get() = if (height == 0) 0f else height / (pixelsParMm * zoom)
+
     /** Note → écran : multiplier par (pixels par mm × zoom), puis décaler. */
     private val feuilleVersEcran = Matrix()
     /** Écran → note : le chemin inverse (pour savoir où le stylet touche la note). */
@@ -95,7 +98,7 @@ class PageView(context: Context, private val page: Page) : View(context) {
     /** Le point (x, y) de l'écran est-il sur une feuille (et pas dans le gris autour) ? */
     fun surUneFeuille(x: Float, y: Float): Boolean {
         val p = versFeuille(x, y)
-        return Disposition.feuilles(page).any { it.contains(p[0], p[1]) }
+        return Disposition.feuilles(page, placeEnBasMm).any { it.contains(p[0], p[1]) }
     }
 
     /** Change la caméra (le zoom est borné, et la note ne peut pas partir trop loin). */
@@ -117,7 +120,7 @@ class PageView(context: Context, private val page: Page) : View(context) {
     private fun limites(): FloatArray {
         val echelle = pixelsParMm * zoom
         val l = Disposition.LARGEUR_A4 * echelle
-        val h = Disposition.hauteur(page) * echelle
+        val h = Disposition.hauteur(page, placeEnBasMm) * echelle
         val r = FloatArray(4)
         // Plus étroite que l'écran : centrée. Plus large : on ne dépasse pas ses bords.
         if (l <= width) { r[0] = (width - l) / 2f; r[1] = r[0] } else { r[0] = width - l; r[1] = 0f }
@@ -270,7 +273,7 @@ class PageView(context: Context, private val page: Page) : View(context) {
             canvas.isHardwareAccelerated
         if (rapide) cheminFeuilles.reset()
 
-        for (f in Disposition.feuilles(page)) {
+        for (f in Disposition.feuilles(page, placeEnBasMm)) {
             if (!zoneMm.setIntersect(f, visibleMm)) continue // feuille hors de l'écran
             feuilleVersEcran.mapRect(feuilleEcran, f)
             canvas.save()
