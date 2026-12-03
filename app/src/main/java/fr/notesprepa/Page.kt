@@ -29,6 +29,17 @@ class Page {
     var fond = Fond()
         private set
 
+    /** Pages A4 ou défilement continu. */
+    var type = TypeNote.PAGES_A4
+        private set
+
+    /** Change le type de note (les traits restent où ils sont). */
+    fun changerType(nouveau: TypeNote) {
+        if (nouveau == type) return
+        type = nouveau
+        auChangement?.invoke()
+    }
+
     /** Change le fond (ce n'est pas annulable avec ↶ : on le rechange simplement). */
     fun changerFond(nouveau: Fond) {
         if (nouveau == fond) return
@@ -45,8 +56,9 @@ class Page {
     }
 
     /** Remplit la page avec des traits lus dans le fichier (sans historique). */
-    fun charger(lus: List<Trait>, fondLu: Fond) {
+    fun charger(lus: List<Trait>, fondLu: Fond, typeLu: TypeNote) {
         fond = fondLu
+        type = typeLu
         liste.clear()
         lus.sortedBy { it.ordre }.forEach { liste.add(it) }
         dernierOrdre = liste.maxOfOrNull { it.ordre } ?: 0.0

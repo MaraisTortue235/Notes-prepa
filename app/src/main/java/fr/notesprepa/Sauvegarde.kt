@@ -27,6 +27,7 @@ import java.io.IOException
  *   (Versions 1 et 2 : les traits étaient en pixels de la tablette, et ce nombre était
  *   le nombre de pixels par mm ; on s'en sert pour convertir les anciennes pages en mm.)
  * - le fond : motif, espacement (mm), couleur (depuis la version 2 ; avant : petits carreaux blancs) ;
+ * - le type de note : pages A4 ou défilement continu (depuis la version 4 ; avant : pages A4) ;
  * - le nombre de traits, puis pour chaque trait : l'outil, la couleur, l'épaisseur, la précision,
  *   l'ordre d'écriture, et les points du trait (codés par la bibliothèque d'encre).
  *
@@ -37,13 +38,13 @@ import java.io.IOException
 object Sauvegarde {
 
     private const val MAGIE = 0x4E505245 // « NPRE »
-    private const val VERSION = 3
+    private const val VERSION = 4
 
     /** Ce qu'on relit dans un fichier : les traits, le fond, et si la page a été convertie en mm. */
-    class Contenu(val traits: List<Trait>, val fond: Fond, val converti: Boolean)
+    class Contenu(val traits: List<Trait>, val fond: Fond, val type: TypeNote, val converti: Boolean)
 
     @Throws(IOException::class)
-    fun ecrire(fichier: File, traits: List<Trait>, fond: Fond) {
+    fun ecrire(fichier: File, traits: List<Trait>, fond: Fond, type: TypeNote) {
         val temporaire = File(fichier.path + ".tmp")
         val fluxFichier = FileOutputStream(temporaire)
         DataOutputStream(BufferedOutputStream(fluxFichier)).use { sortie ->
@@ -53,6 +54,7 @@ object Sauvegarde {
             sortie.writeInt(fond.modele.code)
             sortie.writeFloat(fond.espacementMm)
             sortie.writeInt(fond.couleur)
+            sortie.writeInt(type.code)
             sortie.writeInt(traits.size)
             val tampon = ByteArrayOutputStream()
             for (t in traits) {
@@ -92,6 +94,7 @@ object Sauvegarde {
             val fond = if (version >= 2) {
                 Fond(Modele.depuisCode(entree.readInt()), entree.readFloat(), entree.readInt())
             } else Fond()
+            val type = if (version >= 4) TypeNote.depuisCode(entree.readInt()) else TypeNote.PAGES_A4
             val nombre = entree.readInt()
             val traits = ArrayList<Trait>(nombre)
             repeat(nombre) {
@@ -107,7 +110,7 @@ object Sauvegarde {
                 val stroke = Stroke(pinceau, points)
                 traits.add(Trait(if (facteur != 1f) agrandir(stroke, facteur) else stroke, outil, ordre))
             }
-            Contenu(traits, fond, facteur != 1f)
+            Contenu(traits, fond, type, facteur != 1f)
         }
     }
 

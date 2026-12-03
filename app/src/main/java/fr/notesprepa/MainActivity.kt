@@ -11,7 +11,9 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.Button
@@ -36,8 +38,10 @@ import androidx.ink.strokes.Stroke
 import androidx.input.motionprediction.MotionEventPredictor
 
 /**
- * V3.1 : une page où l'on écrit au S Pen, sauvegardée automatiquement.
- * - Le doigt fait défiler la page ; deux doigts zooment (de 50 % à 1 000 %). Double appui du doigt = 100 %.
+ * V3.2 : une note où l'on écrit au S Pen, sauvegardée automatiquement.
+ * - Pages A4 qui s'enchaînent (une page vide toujours prête après la dernière) ou défilement continu.
+ * - Le doigt fait défiler la note (avec élan) ; deux doigts zooment (de 50 % à 1 000 %).
+ *   Double appui du doigt = page en pleine largeur.
  * - Barre d'outils : stylo, surligneur, gomme (trait entier ou zone), annuler, rétablir,
  *   cases de couleur (appui long = changer la couleur), 2 épaisseurs préréglées (appui long = enregistrer).
  *   📄 = style de la page : carreaux, lignes, points ou vierge, espacement, couleur du fond.
@@ -160,18 +164,14 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
 
         chargerPage()
         page.auChangement = {
-            vuePage.invalidate()
+            vuePage.contenuChange()
             barre.montrerHistorique(page.peutAnnuler, page.peutRetablir)
             planifierSauvegarde()
         }
 
         vuePage = PageView(this, page)
-        // On retrouve le zoom et la position d'avant (ajustés quand l'écran aura sa taille).
-        vuePage.regler(
-            reglages.getFloat("zoom", 1f),
-            reglages.getFloat("decalage_x", 0f),
-            reglages.getFloat("decalage_y", 0f),
-        )
+        // À l'ouverture : page en pleine largeur, à l'endroit où on s'était arrêté.
+        vuePage.positionDepartMm = reglages.getFloat("position_mm", 0f)
         encre = InProgressStrokesView(this)
         encre.addFinishedStrokesListener(this)
 
@@ -515,7 +515,7 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
         })
 
         addView(Button(context).apply {
-            text = "Tout effacer la page"
+            text = "Tout effacer la note"
             setOnClickListener { page.executer(Modif(page.traits.toList(), emptyList())) }
         })
         addView(petitTexte("Tout effacer s'annule avec ↶.\nAstuce : maintiens le bouton du S Pen pour gommer."))
@@ -543,7 +543,20 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
     )
 
     private fun panneauPage(): View = colonne().apply {
-        addView(titre("Style de la page"))
+        addView(titre("Type de note"))
+        val choixA4 = RadioButton(context).apply { id = View.generateViewId(); text = TypeNote.PAGES_A4.nom }
+        val choixContinu = RadioButton(context).apply { id = View.generateViewId(); text = TypeNote.CONTINU.nom }
+        addView(RadioGroup(context).apply {
+            orientation = RadioGroup.HORIZONTAL
+            addView(choixA4)
+            addView(choixContinu)
+            check(if (page.type == TypeNote.CONTINU) choixContinu.id else choixA4.id)
+            setOnCheckedChangeListener { _, idChoisi ->
+                page.changerType(if (idChoisi == choixContinu.id) TypeNote.CONTINU else TypeNote.PAGES_A4)
+            }
+        })
+
+        addView(titre("Style de la page").apply { setPadding(0, dp(14f), 0, dp(8f)) })
 
         // --- Modèle : vignettes comme dans Samsung Notes ---
         val vignettes = Modele.entries.map { VignetteModele(context, it) }
@@ -704,6 +717,7 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
             // Un pointeur se pose (le premier, ou un autre pendant qu'un doigt est déjà posé).
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 val index = e.actionIndex
+                vuePage.arreterElan() // toucher l'écran arrête la note qui glisse
                 if (estStylet(e, index)) {
                     vue.requestUnbufferedDispatch(e) // reçoit chaque point du stylet sans attendre
                     if (gesteActif) finirGeste(false) // le stylet a la priorité sur les doigts
@@ -713,7 +727,7 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
                     val id = e.getPointerId(index)
                     if (doitGommer(e, index)) {
                         if (pointeurGomme < 0) commencerGomme(id, e.getX(index), e.getY(index))
-                    } else if (vuePage.surLaFeuille(e.getX(index), e.getY(index))) {
+                    } else if (vuePage.surUneFeuille(e.getX(index), e.getY(index))) {
                         val outil = if (mode == Mode.SURLIGNEUR) Outil.SURLIGNEUR else Outil.STYLO
                         val pinceau = (if (outil == Outil.SURLIGNEUR) surligneur else stylo)
                             .copy(epsilon = precisionActuelle())
@@ -872,11 +886,17 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
             commencerGeste(e.eventTime)
         }
         doigts[id] = PointF(e.getX(index), e.getY(index))
+        suiviVitesse?.addMovement(e)
         doigtsAjoutes()
     }
 
+    // Mesure la vitesse du doigt, pour l'élan quand on le lève.
+    private var suiviVitesse: VelocityTracker? = null
+
     private fun commencerGeste(quand: Long) {
         gesteActif = true
+        suiviVitesse?.recycle()
+        suiviVitesse = VelocityTracker.obtain()
         zoomAvantGeste = vuePage.zoom
         dxAvantGeste = vuePage.decalageX
         dyAvantGeste = vuePage.decalageY
@@ -918,6 +938,7 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
     }
 
     private fun bougerDoigts(e: MotionEvent) {
+        suiviVitesse?.addMovement(e)
         for ((id, position) in doigts) {
             val index = e.findPointerIndex(id)
             if (index >= 0) position.set(e.getX(index), e.getY(index))
@@ -948,25 +969,48 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
             return
         }
         doigts.remove(id)
-        if (doigts.isEmpty()) finirGeste(true, e.eventTime, e.getX(e.actionIndex), e.getY(e.actionIndex))
-        else prendreRepere()
+        if (doigts.isNotEmpty()) {
+            prendreRepere()
+            return
+        }
+        // Dernier doigt levé : s'il allait vite (et qu'on ne zoomait pas), la note continue sur sa lancée.
+        var vx = 0f
+        var vy = 0f
+        val suivi = suiviVitesse
+        if (suivi != null && !plusieursDoigts) {
+            suivi.addMovement(e)
+            val config = ViewConfiguration.get(this)
+            suivi.computeCurrentVelocity(1000, config.scaledMaximumFlingVelocity.toFloat())
+            vx = suivi.getXVelocity(id)
+            vy = suivi.getYVelocity(id)
+            if (hypot(vx, vy) < config.scaledMinimumFlingVelocity * 2f) { vx = 0f; vy = 0f }
+        }
+        finirGeste(true, e.eventTime, e.getX(e.actionIndex), e.getY(e.actionIndex))
+        if (vx != 0f || vy != 0f) vuePage.lancer(vx, vy)
     }
 
     /** Fin du geste. [normal] = les doigts se sont levés (sinon : interrompu par le stylet). */
     private fun finirGeste(normal: Boolean, quand: Long = 0L, x: Float = 0f, y: Float = 0f) {
         gesteActif = false
         doigts.clear()
+        suiviVitesse?.recycle()
+        suiviVitesse = null
         vuePage.finApercu()
         if (normal) {
-            // Près de 100 % : on se cale pile sur 100 % (comme dans Samsung Notes).
+            // Près de 100 % ou de la pleine largeur : on s'y cale pile (comme dans Samsung Notes).
             val z = vuePage.zoom
-            if (z != 1f && Math.abs(z - 1f) < 0.06f) zoomerAutourDe(1f, vuePage.width / 2f, vuePage.height / 2f)
+            for (cible in listOf(1f, vuePage.zoomPleineLargeur)) {
+                if (z != cible && Math.abs(z - cible) < 0.06f * cible) {
+                    zoomerAutourDe(cible, vuePage.width / 2f, vuePage.height / 2f)
+                    break
+                }
+            }
 
-            // Un appui bref sans bouger, deux fois de suite au même endroit = retour à 100 %.
+            // Un appui bref sans bouger, deux fois de suite au même endroit = page en pleine largeur.
             val appui = !gesteABouge && !plusieursDoigts && quand - debutGeste < 250
             if (appui) {
                 if (quand - dernierAppui < 350 && hypot(x - dernierAppuiX, y - dernierAppuiY) < dp(40f)) {
-                    vuePage.regler(1f, 0f, 0f)
+                    zoomerAutourDe(vuePage.zoomPleineLargeur, x, y)
                     montrerZoom()
                     dernierAppui = 0L
                 } else {
@@ -986,6 +1030,8 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
         gesteActif = false
         doigts.clear()
         doigtsRefuses.clear()
+        suiviVitesse?.recycle()
+        suiviVitesse = null
         vuePage.finApercu()
         vuePage.regler(zoomAvantGeste, dxAvantGeste, dyAvantGeste)
         principal.removeCallbacks(cacherZoom)
@@ -1001,9 +1047,7 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
 
     private fun enregistrerCamera() {
         reglages.edit()
-            .putFloat("zoom", vuePage.zoom)
-            .putFloat("decalage_x", vuePage.decalageX)
-            .putFloat("decalage_y", vuePage.decalageY)
+            .putFloat("position_mm", vuePage.hautVisibleMm)
             .apply()
     }
 
@@ -1106,7 +1150,7 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
             }
         }
         if (lus != null) {
-            page.charger(lus.traits, lus.fond)
+            page.charger(lus.traits, lus.fond, lus.type)
             // Ancienne page en pixels, convertie en mm : on l'enregistre dans le nouveau format
             // (l'ancien fichier reste dans la copie de secours « .bak »).
             if (lus.converti) planifierSauvegarde()
@@ -1125,9 +1169,10 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
         modifsNonSauvees = false
         val copie = ArrayList(page.traits)
         val fond = page.fond
+        val type = page.type
         disque.execute {
             try {
-                Sauvegarde.ecrire(fichierPage, copie, fond)
+                Sauvegarde.ecrire(fichierPage, copie, fond, type)
             } catch (erreur: Exception) {
                 principal.post {
                     modifsNonSauvees = true

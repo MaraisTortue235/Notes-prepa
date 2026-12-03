@@ -40,11 +40,11 @@ class Trait(val stroke: Stroke, val outil: Outil, val ordre: Double) {
     private val ys: FloatArray
     private val demiLargeur: Float = stroke.brush.size / 2f
 
-    // Rectangle qui entoure le trait (épaisseur comprise).
-    private val gauche: Float
-    private val haut: Float
-    private val droite: Float
-    private val bas: Float
+    // Rectangle qui entoure le trait (épaisseur comprise), en mm.
+    val gauche: Float
+    val haut: Float
+    val droite: Float
+    val bas: Float
 
     init {
         val entrees = stroke.inputs
