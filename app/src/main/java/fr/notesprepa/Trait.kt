@@ -1,5 +1,6 @@
 package fr.notesprepa
 
+import androidx.ink.brush.Brush
 import androidx.ink.brush.BrushFamily
 import androidx.ink.brush.StockBrushes
 import androidx.ink.strokes.MutableStrokeInputBatch
@@ -68,6 +69,21 @@ class Trait(val stroke: Stroke, val outil: Outil, val ordre: Double) {
         haut = h - demiLargeur
         droite = d + demiLargeur
         bas = b + demiLargeur
+    }
+
+    // Version « claire » du trait, pour un fond sombre (calculée seulement si besoin).
+    private var strokeClair: Stroke? = null
+
+    /** Le trait tel qu'il faut l'afficher : en clair si l'encre est foncée et le fond sombre. */
+    fun strokePour(fondSombre: Boolean): Stroke {
+        if (!fondSombre || outil != Outil.STYLO) return stroke
+        val pinceau = stroke.brush
+        val affichee = couleurAffichee(pinceau.colorIntArgb, true)
+        if (affichee == pinceau.colorIntArgb) return stroke
+        return strokeClair ?: Stroke(
+            Brush.createWithColorIntArgb(pinceau.family, affichee, pinceau.size, pinceau.epsilon),
+            stroke.inputs,
+        ).also { strokeClair = it }
     }
 
     /** La gomme (un disque de centre (cx, cy) et de rayon [rayon]) touche-t-elle ce trait ? */

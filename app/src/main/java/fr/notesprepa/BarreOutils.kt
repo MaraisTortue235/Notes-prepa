@@ -13,7 +13,7 @@ enum class Mode { STYLO, SURLIGNEUR, GOMME }
 
 /**
  * La barre d'outils : poignée, stylo, surligneur, gomme, annuler/rétablir,
- * cases de couleur et 2 épaisseurs préréglées.
+ * cases de couleur, 2 épaisseurs préréglées, et le style de la page (📄).
  * Elle ne fait que l'affichage : ce que font les boutons est décidé dans MainActivity.
  */
 class BarreOutils(context: Context) : LinearLayout(context) {
@@ -32,6 +32,7 @@ class BarreOutils(context: Context) : LinearLayout(context) {
     val boutonGomme = bouton("🧽")
     val boutonAnnuler = bouton("↶")
     val boutonRetablir = bouton("↷")
+    val boutonPage = bouton("📄")
 
     /** Les cases de couleur (leur nombre change). */
     private val zoneCouleurs = LinearLayout(context).apply {
@@ -77,6 +78,8 @@ class BarreOutils(context: Context) : LinearLayout(context) {
         addView(zoneCouleurs)
         addView(separateur())
         casesEpaisseur.forEach { addView(it) }
+        addView(separateur())
+        addView(boutonPage)
     }
 
     /** Recrée les cases de couleur. */

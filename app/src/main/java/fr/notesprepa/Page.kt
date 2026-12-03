@@ -25,6 +25,17 @@ class Page {
 
     private var dernierOrdre = 0.0
 
+    /** Le fond de la page (motif, espacement, couleur). */
+    var fond = Fond()
+        private set
+
+    /** Change le fond (ce n'est pas annulable avec ↶ : on le rechange simplement). */
+    fun changerFond(nouveau: Fond) {
+        if (nouveau == fond) return
+        fond = nouveau
+        auChangement?.invoke()
+    }
+
     val peutAnnuler: Boolean get() = passe.isNotEmpty()
     val peutRetablir: Boolean get() = futur.isNotEmpty()
 
@@ -34,7 +45,8 @@ class Page {
     }
 
     /** Remplit la page avec des traits lus dans le fichier (sans historique). */
-    fun charger(lus: List<Trait>) {
+    fun charger(lus: List<Trait>, fondLu: Fond) {
+        fond = fondLu
         liste.clear()
         lus.sortedBy { it.ordre }.forEach { liste.add(it) }
         dernierOrdre = liste.maxOfOrNull { it.ordre } ?: 0.0

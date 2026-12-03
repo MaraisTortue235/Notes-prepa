@@ -34,9 +34,10 @@ import androidx.ink.strokes.Stroke
 import androidx.input.motionprediction.MotionEventPredictor
 
 /**
- * V2.2 : une page où l'on écrit au S Pen, sauvegardée automatiquement.
+ * V2.3 : une page où l'on écrit au S Pen, sauvegardée automatiquement.
  * - Barre d'outils : stylo, surligneur, gomme (trait entier ou zone), annuler, rétablir,
  *   cases de couleur (appui long = changer la couleur), 2 épaisseurs préréglées (appui long = enregistrer).
+ *   📄 = style de la page : carreaux, lignes, points ou vierge, espacement, couleur du fond.
  *   On la déplace avec la poignée « ⠿ ».
  * - Maintenir le bouton du S Pen = gomme temporaire.
  * - Seul le stylet écrit : le doigt et la paume sont ignorés.
@@ -99,6 +100,9 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
     // Traits en cours : numéro du pointeur (le stylet) → trait, et trait → outil.
     private val traitsEnCours = HashMap<Int, InProgressStrokeId>()
     private val outilsEnCours = HashMap<InProgressStrokeId, Outil>()
+    // Sur fond sombre, l'encre noire s'affiche en clair pendant qu'on écrit ;
+    // à la fin du trait, on lui redonne sa vraie couleur (gardée ici).
+    private val pinceauxReels = HashMap<InProgressStrokeId, Brush>()
 
     // ---------- Gomme ----------
     private var gommeParZone = false
@@ -169,6 +173,7 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
         barre.boutonGomme.setOnClickListener {
             if (mode == Mode.GOMME) ouvrirPanneau(it, panneauGomme()) else choisirMode(Mode.GOMME)
         }
+        barre.boutonPage.setOnClickListener { ouvrirPanneau(it, panneauPage()) }
         barre.boutonAnnuler.setOnClickListener { if (pointeurGomme < 0) page.annuler() }
         barre.boutonRetablir.setOnClickListener { if (pointeurGomme < 0) page.retablir() }
         barre.poignee.setOnTouchListener { _, e -> deplacerBarre(e) }
@@ -489,6 +494,102 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
         addView(petitTexte("Tout effacer s'annule avec ↶.\nAstuce : maintiens le bouton du S Pen pour gommer."))
     }
 
+    /** Le pinceau à utiliser pendant qu'on écrit : en clair si l'encre est foncée et le fond sombre. */
+    private fun pinceauAffiche(pinceau: Brush, outil: Outil): Brush {
+        if (outil != Outil.STYLO) return pinceau
+        val affichee = couleurAffichee(pinceau.colorIntArgb, page.fond.estSombre)
+        if (affichee == pinceau.colorIntArgb) return pinceau
+        return Brush.createWithColorIntArgb(pinceau.family, affichee, pinceau.size, pinceau.epsilon)
+    }
+
+    // ======================= Style de la page =======================
+
+    private val couleursFondPretes = listOf(
+        Color.WHITE,                // blanc
+        Color.rgb(251, 247, 233),   // papier jaune (comme Goodnotes)
+        Color.rgb(236, 236, 236),   // gris clair (comme Samsung Notes)
+        Color.rgb(246, 228, 214),   // beige
+        Color.rgb(246, 222, 224),   // rose pâle
+        Color.rgb(209, 224, 229),   // bleu-gris
+        Color.rgb(43, 47, 51),      // ardoise
+        Color.BLACK,                // noir
+    )
+
+    private fun panneauPage(): View = colonne().apply {
+        addView(titre("Style de la page"))
+
+        // --- Modèle : vignettes comme dans Samsung Notes ---
+        val vignettes = Modele.entries.map { VignetteModele(context, it) }
+        val noms = ArrayList<TextView>()
+        fun montrerFond() {
+            val f = page.fond
+            vignettes.forEach { it.couleurFond = f.couleur; it.choisie = it.modele == f.modele }
+        }
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            for (v in vignettes) {
+                addView(LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    v.isClickable = true
+                    v.setOnClickListener {
+                        page.changerFond(page.fond.copy(modele = v.modele))
+                        montrerFond()
+                    }
+                    addView(v, LinearLayout.LayoutParams(dp(72f), dp(96f)))
+                    addView(TextView(context).apply {
+                        text = v.modele.nom
+                        textSize = 13f
+                        setTextColor(Color.DKGRAY)
+                        gravity = Gravity.CENTER
+                    }.also { noms.add(it) })
+                })
+            }
+        })
+
+        // --- Espacement des carreaux / lignes / points : de 3 à 12 mm, de 0,5 mm en 0,5 mm ---
+        addView(petitTexte("Taille des carreaux (ou écart des lignes et des points)"))
+        val cranDepart = Math.round((page.fond.espacementMm - 3f) / 0.5f).coerceIn(0, 18)
+        addView(ligneCurseur(18, cranDepart, { formaterMm(3f + it * 0.5f, 1) }) { cran ->
+            page.changerFond(page.fond.copy(espacementMm = 3f + cran * 0.5f))
+        })
+
+        // --- Couleur du fond ---
+        addView(petitTexte("Couleur du fond"))
+        val cases = ArrayList<CaseCouleur>()
+        fun montrerCouleur() = cases.forEach { it.choisie = memeCouleur(it.couleur, page.fond.couleur) }
+        fun choisirCouleur(c: Int) {
+            page.changerFond(page.fond.copy(couleur = c or 0xFF000000.toInt()))
+            montrerCouleur()
+            montrerFond()
+        }
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            for (c in couleursFondPretes) {
+                val case = CaseCouleur(context).apply {
+                    couleur = c
+                    isClickable = true
+                    setOnClickListener { choisirCouleur(c) }
+                }
+                cases.add(case)
+                addView(case, LinearLayout.LayoutParams(dp(42f), dp(48f)))
+            }
+            addView(Button(context).apply {
+                text = "Autre…"
+                setOnClickListener {
+                    montrerSelecteurCouleur(this@MainActivity, page.fond.couleur, couleursRecentes) { nouvelle ->
+                        retenirCouleurRecente(nouvelle)
+                        choisirCouleur(nouvelle)
+                    }
+                }
+            })
+        })
+        addView(petitTexte("Sur un fond sombre, l'encre noire s'affiche en clair (elle reste noire dans la note)."))
+        montrerFond()
+        montrerCouleur()
+    }
+
     // ======================= Déplacer la barre =======================
 
     private var decalageX = 0f
@@ -584,9 +685,10 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
                     } else {
                         val outil = if (mode == Mode.SURLIGNEUR) Outil.SURLIGNEUR else Outil.STYLO
                         val pinceau = if (outil == Outil.SURLIGNEUR) surligneur else stylo
-                        val trait = encre.startStroke(e, id, pinceau)
+                        val trait = encre.startStroke(e, id, pinceauAffiche(pinceau, outil))
                         traitsEnCours[id] = trait
                         outilsEnCours[trait] = outil
+                        pinceauxReels[trait] = pinceau
                     }
                 }
             }
@@ -626,6 +728,7 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
                     if ((e.flags and MotionEvent.FLAG_CANCELED) != 0) {
                         encre.cancelStroke(trait, e)
                         outilsEnCours.remove(trait)
+                        pinceauxReels.remove(trait)
                     } else {
                         encre.finishStroke(e, id, trait)
                     }
@@ -638,6 +741,7 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
                 for (trait in traitsEnCours.values) {
                     encre.cancelStroke(trait, e)
                     outilsEnCours.remove(trait)
+                    pinceauxReels.remove(trait)
                 }
                 traitsEnCours.clear()
             }
@@ -649,7 +753,11 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
     override fun onStrokesFinished(strokes: Map<InProgressStrokeId, Stroke>) {
         for ((id, stroke) in strokes) {
             val outil = outilsEnCours.remove(id) ?: Outil.STYLO
-            page.executer(Modif(emptyList(), listOf(Trait(stroke, outil, page.nouvelOrdre()))))
+            val reel = pinceauxReels.remove(id)
+            val vrai = if (reel != null && reel.colorIntArgb != stroke.brush.colorIntArgb) {
+                Stroke(reel, stroke.inputs) // on remet la vraie couleur (le noir) dans la page
+            } else stroke
+            page.executer(Modif(emptyList(), listOf(Trait(vrai, outil, page.nouvelOrdre()))))
         }
         encre.removeFinishedStrokes(strokes.keys)
     }
@@ -725,7 +833,7 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
                 null
             }
         }
-        if (lus != null) page.charger(lus)
+        if (lus != null) page.charger(lus.traits, lus.fond)
     }
 
     private fun planifierSauvegarde() {
@@ -739,10 +847,11 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
         if (!modifsNonSauvees) return
         modifsNonSauvees = false
         val copie = ArrayList(page.traits)
+        val fond = page.fond
         val ppm = pixelsParMm
         disque.execute {
             try {
-                Sauvegarde.ecrire(fichierPage, copie, ppm)
+                Sauvegarde.ecrire(fichierPage, copie, fond, ppm)
             } catch (erreur: Exception) {
                 principal.post {
                     modifsNonSauvees = true

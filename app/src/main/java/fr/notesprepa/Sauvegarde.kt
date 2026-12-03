@@ -19,8 +19,9 @@ import java.io.IOException
 /**
  * Enregistre la page dans un fichier sur la tablette, et la relit.
  *
- * Format du fichier (version 1) :
+ * Format du fichier (version 2) :
  * - « NPRE » (pour reconnaître nos fichiers), le numéro de version, le nombre de pixels par mm de l'écran ;
+ * - le fond : motif, espacement (mm), couleur (depuis la version 2 ; avant : petits carreaux blancs) ;
  * - le nombre de traits, puis pour chaque trait : l'outil, la couleur, l'épaisseur, la précision,
  *   l'ordre d'écriture, et les points du trait (codés par la bibliothèque d'encre).
  *
@@ -31,16 +32,22 @@ import java.io.IOException
 object Sauvegarde {
 
     private const val MAGIE = 0x4E505245 // « NPRE »
-    private const val VERSION = 1
+    private const val VERSION = 2
+
+    /** Ce qu'on relit dans un fichier : les traits et le fond. */
+    class Contenu(val traits: List<Trait>, val fond: Fond)
 
     @Throws(IOException::class)
-    fun ecrire(fichier: File, traits: List<Trait>, pixelsParMm: Float) {
+    fun ecrire(fichier: File, traits: List<Trait>, fond: Fond, pixelsParMm: Float) {
         val temporaire = File(fichier.path + ".tmp")
         val fluxFichier = FileOutputStream(temporaire)
         DataOutputStream(BufferedOutputStream(fluxFichier)).use { sortie ->
             sortie.writeInt(MAGIE)
             sortie.writeInt(VERSION)
             sortie.writeFloat(pixelsParMm)
+            sortie.writeInt(fond.modele.code)
+            sortie.writeFloat(fond.espacementMm)
+            sortie.writeInt(fond.couleur)
             sortie.writeInt(traits.size)
             val tampon = ByteArrayOutputStream()
             for (t in traits) {
@@ -68,13 +75,16 @@ object Sauvegarde {
 
     /** Relit la page. Renvoie null s'il n'y a pas encore de fichier. Lance une erreur si le fichier est abîmé. */
     @Throws(IOException::class)
-    fun lire(fichier: File): List<Trait>? {
+    fun lire(fichier: File): Contenu? {
         if (!fichier.exists()) return null
         return DataInputStream(BufferedInputStream(FileInputStream(fichier))).use { entree ->
             if (entree.readInt() != MAGIE) throw IOException("Ce n'est pas un fichier de notes")
             val version = entree.readInt()
             if (version > VERSION) throw IOException("Fichier d'une version plus récente de l'app")
             entree.readFloat() // pixels par mm de l'écran qui a écrit (servira pour le téléphone)
+            val fond = if (version >= 2) {
+                Fond(Modele.depuisCode(entree.readInt()), entree.readFloat(), entree.readInt())
+            } else Fond()
             val nombre = entree.readInt()
             val traits = ArrayList<Trait>(nombre)
             repeat(nombre) {
@@ -89,7 +99,7 @@ object Sauvegarde {
                 val pinceau = Brush.createWithColorIntArgb(outil.famille, couleur, taille, precision)
                 traits.add(Trait(Stroke(pinceau, points), outil, ordre))
             }
-            traits
+            Contenu(traits, fond)
         }
     }
 }

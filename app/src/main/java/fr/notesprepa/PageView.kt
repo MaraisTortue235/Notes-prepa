@@ -9,7 +9,7 @@ import android.view.View
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 
 /**
- * La feuille : un fond blanc à petits carreaux (5 × 5 mm) et les traits terminés de la [page].
+ * La feuille : le fond de la [page] (couleur + carreaux, lignes ou points) et ses traits terminés.
  * Le surligneur est dessiné en premier, pour passer sous l'encre.
  * (Les traits en train d'être écrits sont dessinés par une autre vue, posée par-dessus.)
  */
@@ -18,10 +18,7 @@ class PageView(context: Context, private val page: Page) : View(context) {
     private val rendu = CanvasStrokeRenderer.create()
     private val identite = Matrix()
 
-    private val crayonGrille = Paint().apply {
-        color = Color.rgb(200, 215, 235)
-        strokeWidth = 1f
-    }
+    private val crayonMotif = Paint(Paint.ANTI_ALIAS_FLAG)
 
     // Le cercle qui montre où est la gomme.
     private val crayonGomme = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -34,11 +31,8 @@ class PageView(context: Context, private val page: Page) : View(context) {
     private var gommeY = 0f
     private var gommeRayon = 0f
 
-    private val pasGrille: Float = context.calculerPixelsParMm() * 5f
+    private val pixelsParMm: Float = context.calculerPixelsParMm()
 
-    init {
-        setBackgroundColor(Color.WHITE)
-    }
 
     fun montrerGomme(x: Float, y: Float, rayon: Float) {
         gommeVisible = true
@@ -55,23 +49,14 @@ class PageView(context: Context, private val page: Page) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val largeur = width.toFloat()
-        val hauteur = height.toFloat()
+        val fond = page.fond
+        canvas.drawColor(fond.couleur)
+        dessinerMotif(canvas, fond, width.toFloat(), height.toFloat(), fond.espacementMm * pixelsParMm, crayonMotif)
 
-        var x = pasGrille
-        while (x < largeur) {
-            canvas.drawLine(x, 0f, x, hauteur, crayonGrille)
-            x += pasGrille
-        }
-        var y = pasGrille
-        while (y < hauteur) {
-            canvas.drawLine(0f, y, largeur, y, crayonGrille)
-            y += pasGrille
-        }
-
+        val sombre = fond.estSombre
         val traits = page.traits
         for (t in traits) if (t.outil == Outil.SURLIGNEUR) rendu.draw(canvas, t.stroke, identite)
-        for (t in traits) if (t.outil != Outil.SURLIGNEUR) rendu.draw(canvas, t.stroke, identite)
+        for (t in traits) if (t.outil != Outil.SURLIGNEUR) rendu.draw(canvas, t.strokePour(sombre), identite)
 
         if (gommeVisible) canvas.drawCircle(gommeX, gommeY, gommeRayon, crayonGomme)
     }
