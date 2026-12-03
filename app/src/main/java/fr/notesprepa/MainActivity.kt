@@ -708,6 +708,8 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
                     vue.requestUnbufferedDispatch(e) // reçoit chaque point du stylet sans attendre
                     if (gesteActif) finirGeste(false) // le stylet a la priorité sur les doigts
                     dernierStylet = e.eventTime
+                    styletEloigne = false
+                    doigtsRefuses.clear() // un « doigt » resté posé pendant qu'on écrit, c'est la paume
                     val id = e.getPointerId(index)
                     if (doitGommer(e, index)) {
                         if (pointeurGomme < 0) commencerGomme(id, e.getX(index), e.getY(index))
@@ -741,6 +743,7 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
                     }
                 }
                 if (traitsEnCours.isNotEmpty() || pointeurGomme >= 0) dernierStylet = e.eventTime
+                reprendreDoigtsRefuses(e)
                 if (gesteActif) bougerDoigts(e)
                 if (traitsEnCours.isNotEmpty()) {
                     val prediction = predicteur.predict()
@@ -760,6 +763,7 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 val id = e.getPointerId(e.actionIndex)
                 if (estStylet(e, e.actionIndex)) dernierStylet = e.eventTime
+                doigtsRefuses.remove(id)
                 if (doigts.containsKey(id)) leverDoigt(e, id)
                 if (id == pointeurGomme) finirGomme()
                 val trait = traitsEnCours.remove(id)
@@ -777,6 +781,7 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
             // Le système annule le geste : on annule les traits en cours.
             MotionEvent.ACTION_CANCEL -> {
                 if (gesteActif) annulerGeste() // souvent la paume, reconnue trop tard par la tablette
+                doigtsRefuses.clear()
                 finirGomme()
                 for (trait in traitsEnCours.values) {
                     encre.cancelStroke(trait, e)
@@ -807,10 +812,12 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
     // Un doigt fait glisser la feuille, deux doigts zooment (pincer / écarter).
     // Pour ne pas confondre la paume avec un doigt, on ignore les doigts :
     // - pendant que le stylet écrit ou gomme ;
-    // - quand le stylet survole l'écran (la main est alors posée), et juste après qu'il l'a quitté.
+    // - quand le stylet vient de bouger au-dessus de l'écran (la main est alors posée).
+    // Un doigt refusé est repris dès que le stylet s'est éloigné de l'écran, sans avoir à le relever.
     // Si la tablette annule le geste après coup (paume reconnue en retard), la feuille revient à sa place.
 
     private val doigts = LinkedHashMap<Int, PointF>() // numéro du doigt → position à l'écran
+    private val doigtsRefuses = LinkedHashMap<Int, PointF>() // posés trop tôt après le stylet
     private var gesteActif = false
 
     // La caméra au début du geste (pour revenir en arrière si le geste est annulé).
@@ -834,43 +841,69 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
     private var dernierAppuiX = 0f
     private var dernierAppuiY = 0f
 
-    // Le stylet : survole-t-il l'écran ? quand l'a-t-on vu pour la dernière fois ?
-    private var styletSurvole = false
-    private var dernierSurvol = 0L
+    // Le stylet : quand l'a-t-on vu pour la dernière fois (posé ou au-dessus de l'écran) ?
+    // A-t-il quitté la zone de survol (éloigné de plus d'environ 1 cm) ?
     private var dernierStylet = 0L
+    private var styletEloigne = true
 
     private fun noterSurvol(e: MotionEvent) {
         if (!estStylet(e, 0)) return
         when (e.actionMasked) {
-            MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> styletSurvole = true
-            MotionEvent.ACTION_HOVER_EXIT -> styletSurvole = false
+            MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> styletEloigne = false
+            MotionEvent.ACTION_HOVER_EXIT -> styletEloigne = true
         }
-        dernierSurvol = e.eventTime
         dernierStylet = e.eventTime
     }
 
     private fun doigtAccepte(e: MotionEvent): Boolean {
         if (traitsEnCours.isNotEmpty() || pointeurGomme >= 0) return false
-        val maintenant = e.eventTime
-        // Survol récent (si la tablette oublie de signaler la fin du survol, on ne bloque pas plus de 2 s).
-        if (styletSurvole && maintenant - dernierSurvol < 2000) return false
-        return maintenant - dernierStylet > 250
+        // Stylet éloigné : presque tout de suite. Encore au-dessus de l'écran : s'il est immobile depuis 0,35 s.
+        val delai = if (styletEloigne) 80 else 350
+        return e.eventTime - dernierStylet > delai
     }
 
     private fun poserDoigt(e: MotionEvent, index: Int) {
+        val id = e.getPointerId(index)
         if (!gesteActif) {
-            if (!doigtAccepte(e)) return
-            gesteActif = true
-            zoomAvantGeste = vuePage.zoom
-            dxAvantGeste = vuePage.decalageX
-            dyAvantGeste = vuePage.decalageY
-            debutGeste = e.eventTime
-            gesteABouge = false
-            plusieursDoigts = false
+            if (!doigtAccepte(e)) {
+                doigtsRefuses[id] = PointF(e.getX(index), e.getY(index))
+                return
+            }
+            commencerGeste(e.eventTime)
         }
-        doigts[e.getPointerId(index)] = PointF(e.getX(index), e.getY(index))
-        if (doigts.size > 1) plusieursDoigts = true
+        doigts[id] = PointF(e.getX(index), e.getY(index))
+        doigtsAjoutes()
+    }
+
+    private fun commencerGeste(quand: Long) {
+        gesteActif = true
+        zoomAvantGeste = vuePage.zoom
+        dxAvantGeste = vuePage.decalageX
+        dyAvantGeste = vuePage.decalageY
+        debutGeste = quand
+        gesteABouge = false
+        plusieursDoigts = false
+    }
+
+    private fun doigtsAjoutes() {
+        if (doigts.size > 1) {
+            plusieursDoigts = true
+            vuePage.debutApercu() // pincement : aperçu rapide
+        }
         prendreRepere()
+    }
+
+    /** Des doigts refusés sont toujours posés : on les reprend dès que le stylet s'est éloigné. */
+    private fun reprendreDoigtsRefuses(e: MotionEvent) {
+        if (gesteActif || doigtsRefuses.isEmpty() || !styletEloigne || !doigtAccepte(e)) return
+        commencerGeste(e.eventTime)
+        gesteABouge = true // ce n'est pas un simple appui
+        for (id in doigtsRefuses.keys) {
+            val index = e.findPointerIndex(id)
+            if (index >= 0) doigts[id] = PointF(e.getX(index), e.getY(index))
+        }
+        doigtsRefuses.clear()
+        if (doigts.isEmpty()) gesteActif = false else doigtsAjoutes()
     }
 
     /** Repart de la position actuelle (quand un doigt se pose ou se lève). */
@@ -923,6 +956,7 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
     private fun finirGeste(normal: Boolean, quand: Long = 0L, x: Float = 0f, y: Float = 0f) {
         gesteActif = false
         doigts.clear()
+        vuePage.finApercu()
         if (normal) {
             // Près de 100 % : on se cale pile sur 100 % (comme dans Samsung Notes).
             val z = vuePage.zoom
@@ -951,6 +985,8 @@ class MainActivity : Activity(), InProgressStrokesFinishedListener {
     private fun annulerGeste() {
         gesteActif = false
         doigts.clear()
+        doigtsRefuses.clear()
+        vuePage.finApercu()
         vuePage.regler(zoomAvantGeste, dxAvantGeste, dyAvantGeste)
         principal.removeCallbacks(cacherZoom)
         indicateurZoom.visibility = View.GONE

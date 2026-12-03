@@ -6,6 +6,8 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.RenderNode
+import android.os.Build
 import android.view.View
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 
@@ -126,6 +128,56 @@ class PageView(context: Context, private val page: Page) : View(context) {
         invalidate()
     }
 
+    // ---------- Aperçu rapide pendant qu'on zoome ----------
+    // Sous Android 14, la bibliothèque d'encre recalcule chaque trait dès que le zoom change :
+    // trop lent pour suivre les doigts. Au début du pincement, on enregistre donc une fois
+    // le dessin de tous les traits (un « RenderNode », rejoué très vite par la carte graphique),
+    // puis on se contente de l'agrandir ou de le rétrécir. Les vrais traits reviennent au lâcher.
+    private var apercu = false
+    private var noeud: RenderNode? = null
+    private var zoomNoeud = 1f
+    private var dxNoeud = 0f
+    private var dyNoeud = 0f
+
+    /** Début d'un pincement : on fige le dessin des traits. */
+    fun debutApercu() {
+        if (apercu || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || width == 0) return
+        val n = noeud ?: RenderNode("traits").also { noeud = it }
+        n.setPosition(0, 0, width, height)
+        n.setClipToBounds(false) // la feuille peut dépasser de l'écran : on garde tout
+        val c = n.beginRecording()
+        c.concat(feuilleVersEcran)
+        dessinerTraits(c, false)
+        n.endRecording()
+        zoomNoeud = zoom
+        dxNoeud = decalageX
+        dyNoeud = decalageY
+        apercu = true
+    }
+
+    /** Fin du pincement : on redessine les vrais traits, nets, au nouveau zoom. */
+    fun finApercu() {
+        if (!apercu) return
+        apercu = false
+        noeud?.discardDisplayList()
+        invalidate()
+    }
+
+    /** Dessine les traits (surligneur dessous) ; [seulementVisibles] = sauter ceux hors de l'écran. */
+    private fun dessinerTraits(canvas: Canvas, seulementVisibles: Boolean) {
+        val coin1 = versFeuille(0f, 0f)
+        val coin2 = versFeuille(width.toFloat(), height.toFloat())
+        val sombre = page.fond.estSombre
+        val traits = page.traits
+        for (passe in 0..1) {
+            for (t in traits) {
+                if ((t.outil == Outil.SURLIGNEUR) != (passe == 0)) continue
+                if (seulementVisibles && !t.croise(coin1[0], coin1[1], coin2[0], coin2[1])) continue
+                rendu.draw(canvas, if (passe == 0) t.stroke else t.strokePour(sombre), feuilleVersEcran)
+            }
+        }
+    }
+
     private val feuille = RectF()
     private val ecran = RectF()
 
@@ -142,21 +194,17 @@ class PageView(context: Context, private val page: Page) : View(context) {
         canvas.drawColor(fond.couleur)
         dessinerMotif(canvas, fond, feuille, ecran, fond.espacementMm * pixelsParMm * zoom, crayonMotif)
 
-        // Partie de la feuille visible à l'écran, en mm : on ne dessine que les traits qui s'y trouvent.
-        val coin1 = versFeuille(0f, 0f)
-        val coin2 = versFeuille(width.toFloat(), height.toFloat())
-        val sombre = fond.estSombre
-        val traits = page.traits
-        canvas.concat(feuilleVersEcran)
-        for (t in traits) {
-            if (t.outil == Outil.SURLIGNEUR && t.croise(coin1[0], coin1[1], coin2[0], coin2[1])) {
-                rendu.draw(canvas, t.stroke, feuilleVersEcran)
-            }
-        }
-        for (t in traits) {
-            if (t.outil != Outil.SURLIGNEUR && t.croise(coin1[0], coin1[1], coin2[0], coin2[1])) {
-                rendu.draw(canvas, t.strokePour(sombre), feuilleVersEcran)
-            }
+        val n = noeud
+        if (apercu && n != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && canvas.isHardwareAccelerated) {
+            // Aperçu : le dessin figé, agrandi de (zoom actuel / zoom au moment où on l'a figé).
+            canvas.translate(decalageX, decalageY)
+            canvas.scale(zoom / zoomNoeud, zoom / zoomNoeud)
+            canvas.translate(-dxNoeud, -dyNoeud)
+            canvas.drawRenderNode(n)
+        } else {
+            // Normal : on ne dessine que les traits visibles à l'écran.
+            canvas.concat(feuilleVersEcran)
+            dessinerTraits(canvas, true)
         }
         canvas.restore()
 
