@@ -16,6 +16,10 @@ class CaseCouleur(context: Context) : View(context) {
     var choisie: Boolean = false
         set(valeur) { field = valeur; invalidate() }
 
+    /** Case « aucune » : blanche, barrée d'un trait rouge. */
+    var barree: Boolean = false
+        set(valeur) { field = valeur; invalidate() }
+
     private val pinceau = Paint(Paint.ANTI_ALIAS_FLAG)
 
     override fun onDraw(canvas: Canvas) {
@@ -37,6 +41,12 @@ class CaseCouleur(context: Context) : View(context) {
         pinceau.strokeWidth = 1f
         pinceau.color = Color.rgb(200, 200, 200)
         canvas.drawCircle(cx, cy, rayon, pinceau)
+        if (barree) {
+            pinceau.strokeWidth = context.dp(2f).toFloat()
+            pinceau.color = Color.rgb(220, 50, 50)
+            val d = rayon * 0.7f
+            canvas.drawLine(cx - d, cy + d, cx + d, cy - d, pinceau)
+        }
     }
 }
 

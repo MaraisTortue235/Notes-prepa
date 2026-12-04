@@ -5,7 +5,8 @@
         android:label="Notes prépa"
         android:theme="@style/Theme.NotesPrepa">
 
-        <!-- configChanges : tourner la tablette n'efface pas la page. -->
+        <!-- L'écran d'accueil (la grille des notes) : c'est lui qui s'ouvre avec l'icône de l'app.
+             configChanges : tourner la tablette ne recharge pas l'écran. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -15,5 +16,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- L'éditeur d'une note. configChanges : tourner la tablette n'efface pas la page. -->
+        <activity
+            android:name=".EditeurActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
     </application>
 </manifest>

@@ -37,6 +37,32 @@ data class Fond(
         else melanger(couleur, Color.rgb(70, 110, 170), 0.25f)
 }
 
+/** Couleurs de papier prêtes à l'emploi (panneau 📄 et création d'une note). */
+val COULEURS_PAPIER = listOf(
+    Color.WHITE,                // blanc
+    Color.rgb(251, 247, 233),   // papier jaune (comme Goodnotes)
+    Color.rgb(236, 236, 236),   // gris clair (comme Samsung Notes)
+    Color.rgb(246, 228, 214),   // beige
+    Color.rgb(246, 222, 224),   // rose pâle
+    Color.rgb(209, 224, 229),   // bleu-gris
+    Color.rgb(43, 47, 51),      // ardoise
+    Color.BLACK,                // noir
+)
+
+/** Couleurs de couverture (comme les carnets de Goodnotes). 0 = pas de couverture. */
+val COULEURS_COUVERTURE = listOf(
+    Color.rgb(229, 57, 53),     // rouge
+    Color.rgb(251, 140, 0),     // orange
+    Color.rgb(253, 216, 53),    // jaune
+    Color.rgb(67, 160, 71),     // vert
+    Color.rgb(30, 136, 229),    // bleu
+    Color.rgb(57, 73, 171),     // bleu nuit
+    Color.rgb(142, 36, 170),    // violet
+    Color.rgb(216, 27, 96),     // rose
+    Color.rgb(109, 76, 65),     // marron
+    Color.rgb(84, 110, 122),    // gris-bleu
+)
+
 /** Clarté d'une couleur, de 0 (noir) à 1 (blanc). */
 fun luminance(c: Int): Float =
     (0.299f * Color.red(c) + 0.587f * Color.green(c) + 0.114f * Color.blue(c)) / 255f

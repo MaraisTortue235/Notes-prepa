@@ -12,7 +12,7 @@ import android.widget.TextView
 enum class Mode { STYLO, SURLIGNEUR, GOMME }
 
 /**
- * La barre d'outils : poignée, stylo, surligneur, gomme, annuler/rétablir,
+ * La barre d'outils : poignée, retour à l'accueil (🏠), stylo, surligneur, gomme, annuler/rétablir,
  * cases de couleur, 2 épaisseurs préréglées, et le style de la page (📄).
  * Elle ne fait que l'affichage : ce que font les boutons est décidé dans MainActivity.
  */
@@ -27,6 +27,7 @@ class BarreOutils(context: Context) : LinearLayout(context) {
         minWidth = context.dp(36f)
         minHeight = context.dp(48f)
     }
+    val boutonAccueil = bouton("🏠")
     val boutonStylo = bouton("✏️")
     val boutonSurligneur = bouton("🖍️")
     val boutonGomme = bouton("🧽")
@@ -68,6 +69,8 @@ class BarreOutils(context: Context) : LinearLayout(context) {
         setPadding(marge, 0, marge, 0)
 
         addView(poignee)
+        addView(boutonAccueil)
+        addView(separateur())
         addView(boutonStylo)
         addView(boutonSurligneur)
         addView(boutonGomme)
