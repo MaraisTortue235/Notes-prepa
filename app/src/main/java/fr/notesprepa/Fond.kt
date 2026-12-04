@@ -21,11 +21,11 @@ enum class Modele(val code: Int, val nom: String) {
 
 /**
  * Le fond de la page : son motif, l'écart entre les carreaux (ou lignes, ou points), sa couleur.
- * Par défaut : petits carreaux de 5 mm sur fond blanc.
+ * Par défaut : carreaux de 7 mm sur fond blanc.
  */
 data class Fond(
     val modele: Modele = Modele.CARREAUX,
-    val espacementMm: Float = 5f,
+    val espacementMm: Float = 7f,
     val couleur: Int = Color.WHITE,
 ) {
     /** Fond foncé : l'encre noire sera affichée en clair pour rester lisible. */

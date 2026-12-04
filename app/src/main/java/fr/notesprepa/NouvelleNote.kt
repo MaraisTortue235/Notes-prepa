@@ -31,11 +31,11 @@ fun montrerNouvelleNote(activite: Activity, quandCreee: (FicheNote) -> Unit) {
     val reglages = activite.getSharedPreferences("reglages", Context.MODE_PRIVATE)
     fun dp(v: Float) = activite.dp(v)
 
-    // Derniers choix (ou : pages A4, petits carreaux de 5 mm, papier blanc, sans couverture).
+    // Derniers choix (ou : pages A4, carreaux, papier blanc, sans couverture) ; carreaux de 7 mm.
     var type = TypeNote.depuisCode(reglages.getInt("nouv_type", TypeNote.PAGES_A4.code))
     var fond = Fond(
         Modele.depuisCode(reglages.getInt("nouv_modele", Modele.CARREAUX.code)),
-        reglages.getFloat("nouv_espacement", 5f),
+        7f, // taille des carreaux : toujours 7 mm au départ
         reglages.getInt("nouv_papier", Color.WHITE),
     )
     var couverture = reglages.getInt("nouv_couverture", 0)
@@ -189,7 +189,6 @@ fun montrerNouvelleNote(activite: Activity, quandCreee: (FicheNote) -> Unit) {
             reglages.edit()
                 .putInt("nouv_type", type.code)
                 .putInt("nouv_modele", fond.modele.code)
-                .putFloat("nouv_espacement", fond.espacementMm)
                 .putInt("nouv_papier", fond.couleur)
                 .putInt("nouv_couverture", couverture)
                 .apply()
