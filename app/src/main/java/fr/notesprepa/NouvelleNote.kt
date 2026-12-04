@@ -24,10 +24,11 @@ import java.util.Locale
 /**
  * La fenêtre « Nouvelle note » : titre, couverture, type (pages A4 / continu),
  * modèle de papier (+ taille des carreaux) et couleur du papier.
- * Les choix sont retenus pour la note suivante.
+ * La note est rangée dans [dossier] (le dossier ouvert sur l'accueil ; null = racine).
+ * Les choix sont retenus pour la note suivante (sauf la taille des carreaux : toujours 7 mm).
  * [quandCreee] reçoit la fiche de la note créée.
  */
-fun montrerNouvelleNote(activite: Activity, quandCreee: (FicheNote) -> Unit) {
+fun montrerNouvelleNote(activite: Activity, dossier: String?, quandCreee: (FicheNote) -> Unit) {
     val reglages = activite.getSharedPreferences("reglages", Context.MODE_PRIVATE)
     fun dp(v: Float) = activite.dp(v)
 
@@ -192,7 +193,7 @@ fun montrerNouvelleNote(activite: Activity, quandCreee: (FicheNote) -> Unit) {
                 .putInt("nouv_papier", fond.couleur)
                 .putInt("nouv_couverture", couverture)
                 .apply()
-            quandCreee(Bibliotheque.creer(titre.text.toString().trim(), couverture, fond, type))
+            quandCreee(Bibliotheque.creer(titre.text.toString().trim(), couverture, fond, type, dossier))
         }
         .show()
 }

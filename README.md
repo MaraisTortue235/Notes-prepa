@@ -5,9 +5,13 @@ App Android de prise de notes manuscrites au S Pen (Galaxy Tab S7), faite avec C
 **Télécharger la dernière version :**
 https://github.com/MaraisTortue235/Notes-prepa/releases/latest/download/notes-prepa.apk
 
-## Version actuelle : V3.3a
-**Écran d'accueil** : toutes les notes en grille de vignettes (aperçu de la 1re page, titre, date), la plus récente en premier.
-- « ＋ Nouvelle note » : titre, couverture (tranche colorée), type (pages A4 / continu), papier (modèle + taille des carreaux), couleur du papier. Les choix sont retenus pour la note suivante.
+## Version actuelle : V3.3b
+**Écran d'accueil** : dossiers (en haut, par ordre alphabétique) puis notes en grille de vignettes (aperçu de la 1re page, titre, date), la plus récente en premier.
+- **Dossiers et sous-dossiers** (ex. Maths › TD) : chemin cliquable en haut, geste retour = dossier parent. L'app rouvre le dernier dossier ouvert.
+- « ＋ Nouveau » : une note ou un dossier (nom + couleur), créé dans le dossier ouvert.
+- **Ranger** : appui long puis glisser la note (ou le dossier) sur un dossier, ou sur une étape du chemin pour la remonter ; ou appui long → « Déplacer ».
+- Appui long puis lâcher : menu (renommer, couverture / couleur, déplacer, supprimer). Supprimer un dossier supprime tout son contenu (après confirmation).
+- Nouvelle note : titre, couverture (tranche colorée), type (pages A4 / continu), papier (modèle + taille des carreaux), couleur du papier. Les choix sont retenus pour la note suivante.
 - Appui long sur une note : renommer, changer la couverture, supprimer (la note va dans une corbeille cachée, rien n'est effacé pour de bon).
 - Chaque note a son propre fichier et rouvre à l'endroit où l'on s'était arrêté. 🏠 dans la barre (ou le geste retour) ramène à l'accueil.
 - L'ancienne page unique devient « Ma première note ».

@@ -26,6 +26,17 @@ class FicheNote(
     val creee: Long,
     var modifiee: Long,
     var positionMm: Float,
+    /** Le dossier où est rangée la note (null = à la racine, « Mes notes »). */
+    var dossier: String? = null,
+)
+
+/** Un dossier (ex. Maths, ou Maths → TD). [parent] = null pour un dossier de la racine. */
+class FicheDossier(
+    val id: String,
+    var nom: String,
+    var couleur: Int,
+    var parent: String?,
+    val cree: Long,
 )
 
 /**
@@ -44,7 +55,8 @@ object Disque {
  * Toutes les notes de l'app.
  *
  * Rangement sur la tablette (dossier privé de l'app) :
- * - `bibliotheque.json` : la liste des fiches (titre, couverture, dates, endroit de lecture) ;
+ * - `bibliotheque.json` : les dossiers (nom, couleur, dossier parent) et les fiches des notes
+ *   (titre, couverture, dates, endroit de lecture, dossier) ;
  * - `notes/<id>/note.notes` : le contenu d'une note (+ sa copie de secours `.bak`) ;
  * - `notes/<id>/vignette.png` : l'aperçu de sa première page ;
  * - `corbeille/<id>/` : les notes supprimées (gardées au cas où).
@@ -55,6 +67,7 @@ object Bibliotheque {
 
     private lateinit var dossierApp: File
     private val fiches = ArrayList<FicheNote>()
+    private val dossiers = ArrayList<FicheDossier>()
     private var chargee = false
 
     /** Les aperçus déjà dessinés ou lus (numéro de note → image). */
@@ -67,10 +80,64 @@ object Bibliotheque {
     fun fichierNote(id: String) = File(dossierNote(id), "note.notes")
     private fun fichierVignette(id: String) = File(dossierNote(id), "vignette.png")
 
-    /** Les notes, de la plus récemment modifiée à la plus ancienne. */
-    fun notes(): List<FicheNote> = fiches.sortedByDescending { it.modifiee }
+    /** Les notes rangées dans [dossier] (null = racine), de la plus récemment modifiée à la plus ancienne. */
+    fun notesDans(dossier: String?): List<FicheNote> =
+        fiches.filter { it.dossier == dossier }.sortedByDescending { it.modifiee }
+
+    /** Les sous-dossiers de [parent] (null = racine), par ordre alphabétique. */
+    fun dossiersDans(parent: String?): List<FicheDossier> {
+        val ordre = java.text.Collator.getInstance(java.util.Locale.FRANCE)
+        return dossiers.filter { it.parent == parent }.sortedWith { a, b -> ordre.compare(a.nom, b.nom) }
+    }
 
     fun fiche(id: String): FicheNote? = fiches.firstOrNull { it.id == id }
+    fun dossier(id: String?): FicheDossier? = if (id == null) null else dossiers.firstOrNull { it.id == id }
+
+    /** Le chemin de la racine jusqu'au dossier [id] compris (vide pour la racine). */
+    fun chemin(id: String?): List<FicheDossier> {
+        val liste = ArrayList<FicheDossier>()
+        var d = dossier(id)
+        while (d != null && liste.size < 100) { liste.add(0, d); d = dossier(d.parent) }
+        return liste
+    }
+
+    /** Le dossier [id] est-il [ancetre] lui-même ou rangé (même profondément) dedans ? */
+    fun estDans(id: String?, ancetre: String): Boolean = chemin(id).any { it.id == ancetre }
+
+    /** Tous les dossiers rangés (même profondément) dans [id], sans lui. */
+    fun descendants(id: String): List<FicheDossier> = dossiers.filter { it.id != id && estDans(it.id, id) }
+
+    /** Toutes les notes rangées (même profondément) dans le dossier [id]. */
+    fun notesSous(id: String): List<FicheNote> = fiches.filter { it.dossier != null && estDans(it.dossier, id) }
+
+    fun creerDossier(nom: String, couleur: Int, parent: String?): FicheDossier {
+        val d = FicheDossier(nouvelId(), nom.ifBlank { "Nouveau dossier" }, couleur, parent, System.currentTimeMillis())
+        dossiers.add(d)
+        enregistrer()
+        return d
+    }
+
+    fun deplacerNote(id: String, dossier: String?) {
+        fiche(id)?.dossier = dossier
+        enregistrer()
+    }
+
+    /** Range le dossier [id] dans [parent] (refusé si [parent] est lui-même ou l'un de ses sous-dossiers). */
+    fun deplacerDossier(id: String, parent: String?): Boolean {
+        val d = dossier(id) ?: return false
+        if (parent != null && estDans(parent, id)) return false
+        d.parent = parent
+        enregistrer()
+        return true
+    }
+
+    /** Supprime le dossier, ses sous-dossiers, et met toutes leurs notes à la corbeille. */
+    fun supprimerDossier(id: String) {
+        val aSupprimer = (descendants(id).map { it.id } + id).toHashSet()
+        for (n in fiches.filter { it.dossier in aSupprimer }) supprimer(n.id)
+        dossiers.removeAll { it.id in aSupprimer }
+        enregistrer()
+    }
 
     /** Charge la liste (une seule fois, au premier appel). */
     fun charger(context: Context) {
@@ -108,6 +175,20 @@ object Bibliotheque {
                 aReenregistrer = true
             }
         }
+
+        // Rangements impossibles (dossier disparu, boucle) : on remet à la racine.
+        for (d in dossiers) {
+            if (d.parent != null && (dossier(d.parent) == null || estDans(d.parent, d.id))) {
+                d.parent = null
+                aReenregistrer = true
+            }
+        }
+        for (n in fiches) {
+            if (n.dossier != null && dossier(n.dossier) == null) {
+                n.dossier = null
+                aReenregistrer = true
+            }
+        }
         if (aReenregistrer) enregistrer()
     }
 
@@ -138,11 +219,28 @@ object Bibliotheque {
                     creee = o.optLong("creee", 0L),
                     modifiee = o.optLong("modifiee", 0L),
                     positionMm = o.optDouble("position_mm", 0.0).toFloat(),
+                    dossier = o.optString("dossier", "").ifEmpty { null },
+                )
+            )
+        }
+        val dossiersLus = ArrayList<FicheDossier>()
+        val listeD = racine.optJSONArray("dossiers") ?: JSONArray()
+        for (i in 0 until listeD.length()) {
+            val o = listeD.getJSONObject(i)
+            dossiersLus.add(
+                FicheDossier(
+                    id = o.getString("id"),
+                    nom = o.optString("nom", "Dossier"),
+                    couleur = o.optInt("couleur", COULEURS_COUVERTURE[4]),
+                    parent = o.optString("parent", "").ifEmpty { null },
+                    cree = o.optLong("cree", 0L),
                 )
             )
         }
         fiches.clear()
         fiches.addAll(lues)
+        dossiers.clear()
+        dossiers.addAll(dossiersLus)
     }
 
     /** Enregistre la liste (petit fichier : on l'écrit tout de suite, avec une copie de secours). */
@@ -156,9 +254,20 @@ object Bibliotheque {
                 put("creee", f.creee)
                 put("modifiee", f.modifiee)
                 put("position_mm", f.positionMm.toDouble())
+                put("dossier", f.dossier ?: "")
             })
         }
-        val texte = JSONObject().put("version", 1).put("notes", liste).toString(1)
+        val listeD = JSONArray()
+        for (d in dossiers) {
+            listeD.put(JSONObject().apply {
+                put("id", d.id)
+                put("nom", d.nom)
+                put("couleur", d.couleur)
+                put("parent", d.parent ?: "")
+                put("cree", d.cree)
+            })
+        }
+        val texte = JSONObject().put("version", 2).put("dossiers", listeD).put("notes", liste).toString(1)
         try {
             val temporaire = File(fichierIndex.path + ".tmp")
             FileOutputStream(temporaire).use { sortie ->
@@ -179,14 +288,14 @@ object Bibliotheque {
     private fun nouvelId(): String = UUID.randomUUID().toString().replace("-", "").take(12)
 
     /** Crée une note vide et renvoie sa fiche. */
-    fun creer(titre: String, couverture: Int, fond: Fond, type: TypeNote): FicheNote {
+    fun creer(titre: String, couverture: Int, fond: Fond, type: TypeNote, dossier: String?): FicheNote {
         val id = nouvelId()
         val maintenant = System.currentTimeMillis()
         Disque.attendre {
             dossierNote(id).mkdirs()
             Sauvegarde.ecrire(fichierNote(id), emptyList(), fond, type)
         }
-        val fiche = FicheNote(id, titre.ifBlank { "Sans titre" }, couverture, maintenant, maintenant, 0f)
+        val fiche = FicheNote(id, titre.ifBlank { "Sans titre" }, couverture, maintenant, maintenant, 0f, dossier)
         fiches.add(fiche)
         enregistrer()
         changerVignette(id, Vignettes.dessiner(emptyList(), fond))
