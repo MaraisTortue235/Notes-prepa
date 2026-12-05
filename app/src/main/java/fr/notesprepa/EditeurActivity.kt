@@ -37,8 +37,12 @@ import androidx.ink.strokes.Stroke
 import androidx.input.motionprediction.MotionEventPredictor
 
 /**
- * L'éditeur : une note (choisie sur l'écran d'accueil) où l'on écrit au S Pen, sauvegardée automatiquement.
- * - 🏠 (ou le geste « retour ») ramène à l'écran d'accueil.
+ * L'éditeur : les notes ouvertes, en onglets, où l'on écrit au S Pen, sauvegardées automatiquement.
+ * - En haut, la rangée d'onglets : 🏠 (ou le geste « retour ») ramène à l'écran d'accueil,
+ *   un appui sur un onglet affiche sa note, la croix ferme l'onglet.
+ *   Chaque onglet garde sa position, son zoom et son historique ↶ tant qu'il est ouvert.
+ *   Les onglets ouverts sont retrouvés à la réouverture de l'app.
+ *   L'éditeur reste ouvert derrière l'accueil : rouvrir une note déjà en onglet ramène à cet onglet.
  * - Pages A4 qui s'enchaînent (une page vide toujours prête après la dernière) ou défilement continu.
  * - Le doigt fait défiler la note (avec élan) ; deux doigts zooment (de 50 % à 1 000 %).
  *   Double appui du doigt = page en pleine largeur.
@@ -54,12 +58,21 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
     companion object {
         /** Le numéro de la note à ouvrir (donné par l'écran d'accueil). */
         const val NOTE = "note"
+
+        /** Au plus 5 notes gardées en mémoire ; les onglets plus anciens sont « endormis » (voir [Onglet]). */
+        private const val MAX_EVEILLES = 5
     }
 
-    private lateinit var fiche: FicheNote
+    // ---------- Onglets ----------
+    private val onglets = ArrayList<Onglet>()
+    /** L'onglet affiché (toujours éveillé : sa page et sa vue existent). */
+    private lateinit var actif: Onglet
+    private val page: Page get() = actif.page!!
+    private val vuePage: PageView get() = actif.vue!!
+    private lateinit var barreOnglets: BarreOnglets
+    /** Chaque trait en cours va dans la note où il a commencé. */
+    private val ongletsDesTraits = HashMap<InProgressStrokeId, Onglet>()
 
-    private val page = Page()
-    private lateinit var vuePage: PageView
     private lateinit var encre: InProgressStrokesView
     private lateinit var predicteur: MotionEventPredictor
     private lateinit var barre: BarreOutils
@@ -133,11 +146,7 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
     private val gommeAjoutes = LinkedHashSet<Trait>()
 
     // ---------- Sauvegarde ----------
-    private val fichierPage: File by lazy { Bibliotheque.fichierNote(fiche.id) }
     private val principal = Handler(Looper.getMainLooper())
-    private val sauverPlusTard = Runnable { sauverMaintenant() }
-    private var modifsNonSauvees = false
-    private var vignettePerimee = false // la note a changé : son aperçu sur l'accueil est à refaire
 
     // ---------- Position de la barre ----------
     private enum class PlaceBarre { HAUT, BAS, LIBRE }
@@ -149,15 +158,21 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
         super.onCreate(savedInstanceState)
 
         Bibliotheque.charger(this)
-        val ficheOuverte = intent.getStringExtra(NOTE)?.let { Bibliotheque.fiche(it) }
-        if (ficheOuverte == null) { // note introuvable (supprimée ?) : retour à l'accueil
+        // Petite mémoire de l'app : réglages des outils, position de la barre, onglets ouverts.
+        reglages = getSharedPreferences("reglages", MODE_PRIVATE)
+
+        // Les onglets ouverts la dernière fois, puis la note demandée par l'écran d'accueil.
+        val anciens = (reglages.getString("onglets", "") ?: "").split(",")
+            .mapNotNull { Bibliotheque.fiche(it.trim()) }.distinctBy { it.id }
+        val demandee = intent.getStringExtra(NOTE)?.let { Bibliotheque.fiche(it) }
+            ?: reglages.getString("onglet_actif", null)?.let { id -> anciens.firstOrNull { it.id == id } }
+            ?: anciens.firstOrNull()
+        if (demandee == null) { // aucune note à ouvrir (supprimée ?) : retour à l'accueil
+            allerAccueil()
             finish()
             return
         }
-        fiche = ficheOuverte
 
-        // Petite mémoire de l'app : réglages des outils et position de la barre.
-        reglages = getSharedPreferences("reglages", MODE_PRIVATE)
         epaisseurMm = reglages.getFloat("epaisseur_mm", 0.30f)
         couleurStylo = reglages.getInt("couleur_stylo", Color.BLACK)
         surligneurMm = reglages.getFloat("surligneur_mm", 6f)
@@ -177,16 +192,6 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
         changerEpaisseur(epaisseurMm)
         refaireSurligneur()
 
-        chargerPage()
-        page.auChangement = {
-            vuePage.contenuChange()
-            barre.montrerHistorique(page.peutAnnuler, page.peutRetablir)
-            planifierSauvegarde()
-        }
-
-        vuePage = PageView(this, page)
-        // À l'ouverture : page en pleine largeur, à l'endroit où on s'était arrêté.
-        vuePage.positionDepartMm = fiche.positionMm
         encre = InProgressStrokesView(this)
         encre.addFinishedStrokesListener(this)
 
@@ -200,7 +205,6 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
         barre.boutonGomme.setOnClickListener {
             if (mode == Mode.GOMME) ouvrirPanneau(it, panneauGomme()) else choisirMode(Mode.GOMME)
         }
-        barre.boutonAccueil.setOnClickListener { finish() }
         barre.boutonPage.setOnClickListener { ouvrirPanneau(it, panneauPage()) }
         barre.boutonAnnuler.setOnClickListener { if (pointeurGomme < 0) page.annuler() }
         barre.boutonRetablir.setOnClickListener { if (pointeurGomme < 0) page.retablir() }
@@ -235,22 +239,63 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
             }
         }
         majBarre()
-        barre.montrerHistorique(page.peutAnnuler, page.peutRetablir)
 
-        // Empilement : la feuille, puis l'encre en cours par-dessus, puis la barre d'outils.
+        barreOnglets = BarreOnglets(this)
+        barreOnglets.quandMaison = { allerAccueil() }
+        barreOnglets.quandOngletTouche = { o -> if (o !== actif && libreDeChanger()) activer(o) }
+        barreOnglets.quandOngletFerme = { o -> fermer(o) }
+
+        // Empilement : les feuilles (une vue par onglet, seule celle de l'onglet affiché est visible),
+        // puis l'encre en cours par-dessus, puis la barre d'outils.
         racine = FrameLayout(this)
-        racine.addView(vuePage, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         racine.addView(encre, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         racine.addView(barre, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         racine.addView(indicateurZoom, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
             gravity = Gravity.CENTER
         })
         placerBarre()
-        setContentView(racine)
+        // La rangée d'onglets en haut de l'écran, la note dessous.
+        setContentView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(barreOnglets, LinearLayout.LayoutParams(MATCH_PARENT, dp(46f)))
+            addView(racine, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        })
+
+        for (f in anciens) onglets.add(creerOnglet(f))
+        ouvrirNote(demandee)
 
         predicteur = MotionEventPredictor.newInstance(encre)
         encre.setOnTouchListener { vue, evenement -> gererToucher(vue, evenement) }
         encre.eagerInit() // prépare le dessin tout de suite : pas de retard au premier trait
+    }
+
+    /** L'écran d'accueil demande une note alors que l'éditeur est déjà ouvert (derrière lui). */
+    override fun onNewIntent(nouvelle: android.content.Intent) {
+        super.onNewIntent(nouvelle)
+        setIntent(nouvelle)
+        if (!::actif.isInitialized) return
+        retirerNotesSupprimees()
+        val f = nouvelle.getStringExtra(NOTE)?.let { Bibliotheque.fiche(it) } ?: return
+        if (libreDeChanger()) ouvrirNote(f)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!::actif.isInitialized) return
+        reglages.edit().putString("ecran", "editeur").apply() // pour rouvrir l'app ici
+        // Pendant qu'on était sur l'accueil, une note a pu être supprimée ou renommée.
+        retirerNotesSupprimees()
+        if (onglets.isEmpty()) {
+            allerAccueil()
+            finish()
+            return
+        }
+        montrerOnglets()
+    }
+
+    @Deprecated("Remplacé dans les Android récents, mais toujours appelé ici")
+    override fun onBackPressed() {
+        allerAccueil() // l'éditeur reste ouvert derrière, avec ses onglets
     }
 
     /** Le survol du stylet (sans toucher l'écran) passe par ici : on le note, pour ignorer la paume. */
@@ -261,15 +306,163 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
 
     override fun onPause() {
         super.onPause()
-        if (!::fiche.isInitialized) return // note introuvable : rien n'a été ouvert
-        sauverMaintenant() // on quitte la note (ou l'app) : on enregistre tout de suite
+        if (!::actif.isInitialized) return // aucune note ouverte
         enregistrerCamera()
-        if (vignettePerimee) {
-            // Nouvel aperçu pour l'écran d'accueil (dessiné maintenant, écrit sur la tablette juste après).
-            vignettePerimee = false
-            Bibliotheque.changerVignette(fiche.id, Vignettes.dessiner(ArrayList(page.traits), page.fond))
+        // On quitte l'éditeur (ou l'app) : on enregistre tout de suite toutes les notes ouvertes.
+        for (o in onglets) {
+            sauverMaintenant(o)
+            refaireVignette(o)
         }
-        Bibliotheque.enregistrer() // date de modification et endroit de lecture
+        Bibliotheque.enregistrer() // dates de modification et endroits de lecture
+        enregistrerOnglets()
+    }
+
+    // ======================= Onglets =======================
+
+    private fun creerOnglet(f: FicheNote): Onglet =
+        Onglet(f).also { o -> o.sauverPlusTard = Runnable { sauverMaintenant(o) } }
+
+    /** Affiche la note : son onglet s'il existe déjà, sinon un nouvel onglet au bout de la rangée. */
+    private fun ouvrirNote(f: FicheNote) {
+        val o = onglets.firstOrNull { it.fiche.id == f.id } ?: creerOnglet(f).also { onglets.add(it) }
+        activer(o)
+    }
+
+    /** On ne change pas d'onglet au milieu d'un trait ou d'un coup de gomme. */
+    private fun libreDeChanger(): Boolean {
+        if (traitsEnCours.isNotEmpty() || pointeurGomme >= 0) return false
+        if (gesteActif) finirGeste(false)
+        doigtsRefuses.clear()
+        return true
+    }
+
+    /** Affiche l'onglet [o] (en le réveillant s'il dormait). */
+    private fun activer(o: Onglet) {
+        val ancien = if (::actif.isInitialized) actif else null
+        if (ancien != null && ancien !== o) {
+            ancien.vue?.let { vue ->
+                enregistrerCamera()
+                vue.arreterElan()
+                vue.cacherGomme()
+                vue.visibility = View.GONE
+            }
+            sauverMaintenant(ancien) // on enregistre la note qu'on quitte
+        }
+        reveiller(o)
+        actif = o
+        o.dernierUsage = SystemClock.uptimeMillis()
+        vuePage.visibility = View.VISIBLE
+        barre.montrerHistorique(page.peutAnnuler, page.peutRetablir)
+        indicateurZoom.visibility = View.GONE
+        dernierAppui = 0L
+        // Trop de notes en mémoire : on endort celles qui ont servi il y a le plus longtemps.
+        onglets.filter { !it.endormi && it !== actif }
+            .sortedByDescending { it.dernierUsage }
+            .drop(MAX_EVEILLES - 1)
+            .forEach { endormir(it) }
+        montrerOnglets()
+        enregistrerOnglets()
+    }
+
+    /** Ferme l'onglet (la note est enregistrée). Le dernier onglet fermé ramène à l'accueil. */
+    private fun fermer(o: Onglet) {
+        val i = onglets.indexOf(o)
+        if (i < 0) return
+        if (o === actif && !libreDeChanger()) return
+        if (o === actif) enregistrerCamera()
+        sauverMaintenant(o)
+        refaireVignette(o)
+        Bibliotheque.enregistrer()
+        o.vue?.let { it.arreterElan(); racine.removeView(it) }
+        o.page?.auChangement = null
+        o.page = null
+        o.vue = null
+        onglets.removeAt(i)
+        when {
+            onglets.isEmpty() -> {
+                enregistrerOnglets()
+                allerAccueil()
+                finish()
+            }
+            o === actif -> activer(onglets[minOf(i, onglets.size - 1)]) // l'onglet voisin
+            else -> {
+                montrerOnglets()
+                enregistrerOnglets()
+            }
+        }
+    }
+
+    /** Charge la note de l'onglet et crée sa vue (cachée tant qu'on ne l'affiche pas). */
+    private fun reveiller(o: Onglet) {
+        if (!o.endormi) return
+        val p = Page()
+        chargerPage(o, p)
+        p.auChangement = {
+            o.vue?.contenuChange()
+            if (o === actif) barre.montrerHistorique(p.peutAnnuler, p.peutRetablir)
+            planifierSauvegarde(o)
+        }
+        val v = PageView(this, p)
+        // À l'ouverture : page en pleine largeur, à l'endroit où on s'était arrêté.
+        v.positionDepartMm = o.fiche.positionMm
+        v.visibility = View.GONE
+        o.page = p
+        o.vue = v
+        racine.addView(v, 0, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)) // sous l'encre
+    }
+
+    /** Enregistre la note de l'onglet et la retire de la mémoire (elle se rechargera au besoin). */
+    private fun endormir(o: Onglet) {
+        if (o.endormi || o === actif) return
+        sauverMaintenant(o)
+        refaireVignette(o)
+        o.vue?.let { it.arreterElan(); racine.removeView(it) }
+        o.page?.auChangement = null
+        o.page = null
+        o.vue = null
+    }
+
+    /** Ferme les onglets des notes supprimées depuis l'écran d'accueil (sans les enregistrer). */
+    private fun retirerNotesSupprimees() {
+        val parties = onglets.filter { Bibliotheque.fiche(it.fiche.id) == null }
+        if (parties.isEmpty()) return
+        val actifParti = actif in parties
+        for (o in parties) {
+            principal.removeCallbacks(o.sauverPlusTard)
+            o.modifsNonSauvees = false
+            o.vue?.let { it.arreterElan(); racine.removeView(it) }
+            o.page?.auChangement = null
+            o.page = null
+            o.vue = null
+            onglets.remove(o)
+        }
+        if (onglets.isEmpty()) {
+            enregistrerOnglets()
+            return
+        }
+        if (actifParti) activer(onglets[0]) else {
+            montrerOnglets()
+            enregistrerOnglets()
+        }
+    }
+
+    private fun montrerOnglets() = barreOnglets.montrer(onglets, actif)
+
+    /** Retient les onglets ouverts (et celui affiché) pour la prochaine ouverture de l'app. */
+    private fun enregistrerOnglets() {
+        reglages.edit()
+            .putString("onglets", onglets.joinToString(",") { it.fiche.id })
+            .putString("onglet_actif", if (::actif.isInitialized && actif in onglets) actif.fiche.id else null)
+            .apply()
+    }
+
+    /** Retour à l'écran d'accueil ; l'éditeur reste ouvert derrière lui. */
+    private fun allerAccueil() {
+        if (::reglages.isInitialized) reglages.edit().putString("ecran", "accueil").apply()
+        startActivity(
+            android.content.Intent(this, MainActivity::class.java)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+        )
     }
 
     // ======================= Outils =======================
@@ -750,6 +943,7 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
                         traitsEnCours[id] = trait
                         outilsEnCours[trait] = outil
                         pinceauxReels[trait] = pinceau
+                        ongletsDesTraits[trait] = actif
                     }
                 } else {
                     poserDoigt(e, index)
@@ -798,6 +992,7 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
                         encre.cancelStroke(trait, e)
                         outilsEnCours.remove(trait)
                         pinceauxReels.remove(trait)
+                        ongletsDesTraits.remove(trait)
                     } else {
                         encre.finishStroke(e, id, trait)
                     }
@@ -813,6 +1008,7 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
                     encre.cancelStroke(trait, e)
                     outilsEnCours.remove(trait)
                     pinceauxReels.remove(trait)
+                    ongletsDesTraits.remove(trait)
                 }
                 traitsEnCours.clear()
             }
@@ -825,10 +1021,12 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
         for ((id, stroke) in strokes) {
             val outil = outilsEnCours.remove(id) ?: Outil.STYLO
             val reel = pinceauxReels.remove(id)
+            // La note où le trait a commencé (fermée entre-temps : le trait est perdu).
+            val cible = (ongletsDesTraits.remove(id) ?: actif).page ?: continue
             val vrai = if (reel != null && reel.colorIntArgb != stroke.brush.colorIntArgb) {
                 Stroke(reel, stroke.inputs) // on remet la vraie couleur (le noir) dans la page
             } else stroke
-            page.executer(Modif(emptyList(), listOf(Trait(vrai, outil, page.nouvelOrdre()))))
+            cible.executer(Modif(emptyList(), listOf(Trait(vrai, outil, cible.nouvelOrdre()))))
         }
         encre.removeFinishedStrokes(strokes.keys)
     }
@@ -1059,7 +1257,8 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
 
     /** Retient l'endroit de lecture (dans la fiche de la note ; écrit sur la tablette en quittant). */
     private fun enregistrerCamera() {
-        fiche.positionMm = vuePage.hautVisibleMm
+        val vue = actif.vue ?: return
+        actif.fiche.positionMm = vue.hautVisibleMm
     }
 
     /** La petite étiquette « 150 % » au milieu de l'écran, pendant qu'on zoome. */
@@ -1144,7 +1343,9 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
 
     // ======================= Sauvegarde =======================
 
-    private fun chargerPage() {
+    /** Lit la note de l'onglet [o] dans [p]. */
+    private fun chargerPage(o: Onglet, p: Page) {
+        val fichierPage = Bibliotheque.fichierNote(o.fiche.id)
         val secours = File(fichierPage.path + ".bak")
         // Lu dans la file d'attente du disque : on attend la fin d'une sauvegarde encore en cours.
         val lus = try {
@@ -1162,38 +1363,47 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
             }
         }
         if (lus != null) {
-            page.charger(lus.traits, lus.fond, lus.type)
+            p.charger(lus.traits, lus.fond, lus.type)
             // Ancienne page en pixels, convertie en mm : on l'enregistre dans le nouveau format
             // (l'ancien fichier reste dans la copie de secours « .bak »).
-            if (lus.converti) planifierSauvegarde()
+            if (lus.converti) planifierSauvegarde(o)
         }
     }
 
-    private fun planifierSauvegarde() {
-        modifsNonSauvees = true
-        vignettePerimee = true
-        principal.removeCallbacks(sauverPlusTard)
-        principal.postDelayed(sauverPlusTard, 1000) // 1 s après la dernière modification
+    private fun planifierSauvegarde(o: Onglet) {
+        o.modifsNonSauvees = true
+        o.vignettePerimee = true
+        principal.removeCallbacks(o.sauverPlusTard)
+        principal.postDelayed(o.sauverPlusTard, 1000) // 1 s après la dernière modification
     }
 
-    private fun sauverMaintenant() {
-        principal.removeCallbacks(sauverPlusTard)
-        if (!modifsNonSauvees) return
-        modifsNonSauvees = false
-        fiche.modifiee = System.currentTimeMillis()
-        val copie = ArrayList(page.traits)
-        val fond = page.fond
-        val type = page.type
-        val fichier = fichierPage
+    private fun sauverMaintenant(o: Onglet) {
+        principal.removeCallbacks(o.sauverPlusTard)
+        val p = o.page ?: return
+        if (!o.modifsNonSauvees) return
+        o.modifsNonSauvees = false
+        o.fiche.modifiee = System.currentTimeMillis()
+        val copie = ArrayList(p.traits)
+        val fond = p.fond
+        val type = p.type
+        val fichier = Bibliotheque.fichierNote(o.fiche.id)
         Disque.file.execute {
             try {
                 Sauvegarde.ecrire(fichier, copie, fond, type)
             } catch (erreur: Exception) {
                 principal.post {
-                    modifsNonSauvees = true
+                    if (o.page != null) o.modifsNonSauvees = true
                     Toast.makeText(this, "La sauvegarde a échoué : ${erreur.message}", Toast.LENGTH_LONG).show()
                 }
             }
         }
+    }
+
+    /** Nouvel aperçu pour l'écran d'accueil, si la note a changé (écrit sur la tablette juste après). */
+    private fun refaireVignette(o: Onglet) {
+        val p = o.page ?: return
+        if (!o.vignettePerimee) return
+        o.vignettePerimee = false
+        Bibliotheque.changerVignette(o.fiche.id, Vignettes.dessiner(ArrayList(p.traits), p.fond))
     }
 }

@@ -47,7 +47,9 @@ import kotlin.math.hypot
  * - Appui sur un dossier : l'ouvrir ; sur une note : l'ouvrir.
  * - Appui long puis glisser : déposer la note (ou le dossier) sur un dossier, ou sur une étape du chemin
  *   pour la remonter. Appui long puis lâcher sans bouger : menu (renommer, couleur, déplacer, supprimer).
- * - Le geste « retour » remonte au dossier parent.
+ * - Le geste « retour » remonte au dossier parent (à la racine : l'app passe en arrière-plan).
+ * - Les notes s'ouvrent dans les onglets de l'éditeur, qui reste ouvert derrière l'accueil.
+ * - À l'ouverture de l'app par son icône : si on l'avait quittée dans une note, on y retourne.
  */
 class MainActivity : Activity() {
 
@@ -155,17 +157,27 @@ class MainActivity : Activity() {
             addView(entete, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(zone, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         })
+
+        // App ouverte par son icône alors qu'on l'avait quittée dans une note : on retrouve ses onglets.
+        if (savedInstanceState == null && intent?.action == Intent.ACTION_MAIN &&
+            reglages.getString("ecran", "accueil") == "editeur" &&
+            !reglages.getString("onglets", "").isNullOrEmpty()
+        ) {
+            startActivity(Intent(this, EditeurActivity::class.java))
+        }
     }
 
     override fun onResume() {
         super.onResume()
+        reglages.edit().putString("ecran", "accueil").apply()
         actualiser() // de retour d'une note : nouvel aperçu, nouvelle date, nouvel ordre
     }
 
     @Deprecated("Remplacé dans les Android récents, mais toujours appelé ici")
     override fun onBackPressed() {
         val d = Bibliotheque.dossier(dossierCourant)
-        if (d != null) ouvrirDossier(d.parent) else super.onBackPressed()
+        // À la racine : l'app passe en arrière-plan (sans fermer l'accueil, ni l'éditeur et ses onglets).
+        if (d != null) ouvrirDossier(d.parent) else moveTaskToBack(true)
     }
 
     private fun actualiser() {
@@ -218,7 +230,13 @@ class MainActivity : Activity() {
     }
 
     private fun ouvrir(fiche: FicheNote) {
-        startActivity(Intent(this, EditeurActivity::class.java).putExtra(EditeurActivity.NOTE, fiche.id))
+        // Si l'éditeur est déjà ouvert (derrière l'accueil), il revient devant et ouvre la note
+        // dans un onglet (ou revient à son onglet si elle est déjà ouverte).
+        startActivity(
+            Intent(this, EditeurActivity::class.java)
+                .putExtra(EditeurActivity.NOTE, fiche.id)
+                .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+        )
     }
 
     // ======================= Créer =======================
