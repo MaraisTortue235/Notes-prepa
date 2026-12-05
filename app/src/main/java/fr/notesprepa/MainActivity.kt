@@ -49,7 +49,8 @@ import kotlin.math.hypot
  *   pour la remonter. Appui long puis lâcher sans bouger : menu (renommer, couleur, déplacer, supprimer).
  * - Le geste « retour » remonte au dossier parent (à la racine : l'app passe en arrière-plan).
  * - Les notes s'ouvrent dans les onglets de l'éditeur, qui reste ouvert derrière l'accueil.
- * - À l'ouverture de l'app par son icône : si on l'avait quittée dans une note, on y retourne.
+ * - L'app fermée (retirée des apps récentes) se rouvre toujours ici ; les onglets reviennent
+ *   dès qu'on ouvre une note.
  */
 class MainActivity : Activity() {
 
@@ -157,19 +158,10 @@ class MainActivity : Activity() {
             addView(entete, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(zone, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         })
-
-        // App ouverte par son icône alors qu'on l'avait quittée dans une note : on retrouve ses onglets.
-        if (savedInstanceState == null && intent?.action == Intent.ACTION_MAIN &&
-            reglages.getString("ecran", "accueil") == "editeur" &&
-            !reglages.getString("onglets", "").isNullOrEmpty()
-        ) {
-            startActivity(Intent(this, EditeurActivity::class.java))
-        }
     }
 
     override fun onResume() {
         super.onResume()
-        reglages.edit().putString("ecran", "accueil").apply()
         actualiser() // de retour d'une note : nouvel aperçu, nouvelle date, nouvel ordre
     }
 

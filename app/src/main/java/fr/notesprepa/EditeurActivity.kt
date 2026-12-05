@@ -41,7 +41,7 @@ import androidx.input.motionprediction.MotionEventPredictor
  * - En haut, la rangée d'onglets : 🏠 (ou le geste « retour ») ramène à l'écran d'accueil,
  *   un appui sur un onglet affiche sa note, la croix ferme l'onglet.
  *   Chaque onglet garde sa position, son zoom et son historique ↶ tant qu'il est ouvert.
- *   Les onglets ouverts sont retrouvés à la réouverture de l'app.
+ *   Les onglets ouverts sont retrouvés à la réouverture de l'app (dès qu'on ouvre une note).
  *   L'éditeur reste ouvert derrière l'accueil : rouvrir une note déjà en onglet ramène à cet onglet.
  * - Pages A4 qui s'enchaînent (une page vide toujours prête après la dernière) ou défilement continu.
  * - Le doigt fait défiler la note (avec élan) ; deux doigts zooment (de 50 % à 1 000 %).
@@ -282,7 +282,6 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
     override fun onResume() {
         super.onResume()
         if (!::actif.isInitialized) return
-        reglages.edit().putString("ecran", "editeur").apply() // pour rouvrir l'app ici
         // Pendant qu'on était sur l'accueil, une note a pu être supprimée ou renommée.
         retirerNotesSupprimees()
         if (onglets.isEmpty()) {
@@ -458,7 +457,6 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
 
     /** Retour à l'écran d'accueil ; l'éditeur reste ouvert derrière lui. */
     private fun allerAccueil() {
-        if (::reglages.isInitialized) reglages.edit().putString("ecran", "accueil").apply()
         startActivity(
             android.content.Intent(this, MainActivity::class.java)
                 .addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
