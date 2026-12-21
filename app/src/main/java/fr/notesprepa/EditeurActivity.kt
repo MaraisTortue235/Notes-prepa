@@ -139,6 +139,25 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
     // à la fin du trait, on lui redonne sa vraie couleur (gardée ici).
     private val pinceauxReels = HashMap<InProgressStrokeId, Brush>()
 
+    // ---------- Formes auto-redressées (V4.2a) ----------
+    // Le trait suivi pour la reconnaissance : son pointeur, ses points (mm), sa pression,
+    // et l'endroit de l'écran où le stylet s'est arrêté pour la dernière fois.
+    private var pointeurSuivi = -1
+    private val pointsSuivis = ArrayList<Float>()
+    private var sommePression = 0f
+    private var nombrePression = 0
+    private var arretX = 0f
+    private var arretY = 0f
+    /** Une forme redressée qui suit encore le stylet. */
+    private class FormeEnCours(
+        val pointeur: Int, val forme: Forme, val outil: Outil,
+        val pinceauReel: Brush, val pinceauVu: Brush, val onglet: Onglet, val vue: PageView, val pression: Float,
+    ) {
+        var matrice: Matrix? = null
+    }
+    private var formeEnCours: FormeEnCours? = null
+    private val redresser = Runnable { essayerForme() }
+
     // ---------- Gomme ----------
     private var gommeParZone = false
     private var tailleGommeMm = 6f
@@ -1045,6 +1064,7 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
                         outilsEnCours[trait] = outil
                         pinceauxReels[trait] = pinceau
                         ongletsDesTraits[trait] = actif
+                        suivreTrait(id, e, index)
                     }
                 } else {
                     poserDoigt(e, index)
@@ -1079,7 +1099,16 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
                         vuePage.montrerGomme(e.getX(index), e.getY(index), rayonGommeEcran)
                     }
                 }
-                if (traitsEnCours.isNotEmpty() || pointeurGomme >= 0) dernierStylet = e.eventTime
+                val fe = formeEnCours
+                if (fe != null) {
+                    val index = e.findPointerIndex(fe.pointeur)
+                    if (index >= 0) bougerForme(fe, e.getX(index), e.getY(index))
+                }
+                if (pointeurSuivi >= 0) {
+                    val index = e.findPointerIndex(pointeurSuivi)
+                    if (index >= 0) prolongerSuivi(e, index)
+                }
+                if (traitsEnCours.isNotEmpty() || pointeurGomme >= 0 || fe != null) dernierStylet = e.eventTime
                 reprendreDoigtsRefuses(e)
                 if (gesteActif) bougerDoigts(e)
                 if (traitsEnCours.isNotEmpty()) {
@@ -1106,6 +1135,8 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
                 val annule = (e.flags and MotionEvent.FLAG_CANCELED) != 0
                 if (id == pointeurLasso) finirLasso(annule)
                 if (id == pointeurSel) finirSaisie(annule)
+                if (id == pointeurSuivi) arreterSuivi()
+                if (formeEnCours?.pointeur == id) finirForme(annule)
                 val trait = traitsEnCours.remove(id)
                 if (trait != null) {
                     if ((e.flags and MotionEvent.FLAG_CANCELED) != 0) {
@@ -1126,6 +1157,8 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
                 finirGomme()
                 if (pointeurLasso >= 0) finirLasso(true)
                 if (pointeurSel >= 0) finirSaisie(true)
+                arreterSuivi()
+                if (formeEnCours != null) finirForme(true)
                 for (trait in traitsEnCours.values) {
                     encre.cancelStroke(trait, e)
                     outilsEnCours.remove(trait)
@@ -1151,6 +1184,102 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
             cible.executer(Modif(emptyList(), listOf(Trait(vrai, outil, cible.nouvelOrdre()))))
         }
         encre.removeFinishedStrokes(strokes.keys)
+    }
+
+    // ======================= Formes auto-redressées (V4.2a) =======================
+    //
+    // Pendant qu'on écrit, on garde les points du trait (en mm). Si le stylet reste immobile
+    // (à quelques pixels près) pendant 0,5 s sans se lever, on essaie de reconnaître une forme.
+    // Si c'en est une, le trait à main levée disparaît et la forme bien droite le remplace ;
+    // tant que le stylet reste posé, elle le suit (agrandir, tourner). Elle est posée quand on lève le stylet.
+
+    private val delaiForme = 500L
+
+    private fun suivreTrait(id: Int, e: MotionEvent, index: Int) {
+        principal.removeCallbacks(redresser)
+        pointeurSuivi = id
+        pointsSuivis.clear()
+        sommePression = 0f
+        nombrePression = 0
+        arretX = e.getX(index)
+        arretY = e.getY(index)
+        ajouterSuivi(e.getX(index), e.getY(index), e.getPressure(index))
+        principal.postDelayed(redresser, delaiForme)
+    }
+
+    private fun ajouterSuivi(xEcran: Float, yEcran: Float, pression: Float) {
+        val p = vuePage.versFeuille(xEcran, yEcran)
+        pointsSuivis.add(p[0])
+        pointsSuivis.add(p[1])
+        if (pression > 0f) {
+            sommePression += pression
+            nombrePression++
+        }
+    }
+
+    private fun prolongerSuivi(e: MotionEvent, index: Int) {
+        for (h in 0 until e.historySize) {
+            ajouterSuivi(e.getHistoricalX(index, h), e.getHistoricalY(index, h), e.getHistoricalPressure(index, h))
+        }
+        val x = e.getX(index)
+        val y = e.getY(index)
+        ajouterSuivi(x, y, e.getPressure(index))
+        // Le stylet a vraiment bougé : on recommence à compter les 0,5 s.
+        if (hypot(x - arretX, y - arretY) > dp(5f)) {
+            arretX = x
+            arretY = y
+            principal.removeCallbacks(redresser)
+            principal.postDelayed(redresser, delaiForme)
+        }
+    }
+
+    private fun arreterSuivi() {
+        principal.removeCallbacks(redresser)
+        pointeurSuivi = -1
+        pointsSuivis.clear()
+    }
+
+    /** Le stylet est immobile depuis 0,5 s : le trait est-il une forme ? */
+    private fun essayerForme() {
+        val id = pointeurSuivi
+        val trait = traitsEnCours[id] ?: return
+        val forme = reconnaitreForme(pointsSuivis.toFloatArray()) ?: return // pas une forme : on continue d'écrire
+        val outil = outilsEnCours[trait] ?: Outil.STYLO
+        val reel = pinceauxReels[trait] ?: stylo
+        val onglet = ongletsDesTraits[trait] ?: actif
+        val vue = onglet.vue ?: return
+        // Le trait à main levée disparaît…
+        encre.cancelStroke(trait, null)
+        traitsEnCours.remove(id)
+        outilsEnCours.remove(trait)
+        pinceauxReels.remove(trait)
+        ongletsDesTraits.remove(trait)
+        val pression = if (nombrePression > 0) sommePression / nombrePression else 0.5f
+        arreterSuivi()
+        // … et la forme bien droite le remplace.
+        val fe = FormeEnCours(id, forme, outil, reel, pinceauAffiche(reel, outil), onglet, vue, pression)
+        formeEnCours = fe
+        vue.forme = forme.trait(fe.pinceauVu, null, pression)
+        vue.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+    }
+
+    /** La forme suit le stylet (qui est toujours posé). */
+    private fun bougerForme(fe: FormeEnCours, xEcran: Float, yEcran: Float) {
+        val p = fe.vue.versFeuille(xEcran, yEcran)
+        val m = fe.forme.matricePour(p[0], p[1])
+        fe.matrice = m
+        fe.vue.forme = fe.forme.trait(fe.pinceauVu, m, fe.pression)
+    }
+
+    /** Le stylet se lève : la forme est posée sur la page (ou oubliée si le geste est annulé). */
+    private fun finirForme(annule: Boolean) {
+        val fe = formeEnCours ?: return
+        formeEnCours = null
+        fe.vue.forme = null
+        if (annule) return
+        val page = fe.onglet.page ?: return
+        val stroke = fe.forme.trait(fe.pinceauReel, fe.matrice, fe.pression)
+        page.executer(Modif(emptyList(), listOf(Trait(stroke, fe.outil, page.nouvelOrdre()))))
     }
 
     // ======================= Doigts : défiler et zoomer =======================
@@ -1431,7 +1560,7 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
 
     /** Personne n'écrit, ne gomme, ne trace de lasso et ne fait glisser la sélection. */
     private fun rienEnCours(): Boolean =
-        traitsEnCours.isEmpty() && pointeurGomme < 0 && pointeurLasso < 0 && pointeurSel < 0
+        traitsEnCours.isEmpty() && pointeurGomme < 0 && pointeurLasso < 0 && pointeurSel < 0 && formeEnCours == null
 
     /** Plus rien de sélectionné. */
     private fun effacerSelection() {

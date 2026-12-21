@@ -14,6 +14,7 @@ import android.os.Build
 import android.view.View
 import android.widget.OverScroller
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
+import androidx.ink.strokes.Stroke
 
 /**
  * La note à l'écran : ses feuilles (pages A4 ou bande continue, voir [Disposition]),
@@ -58,6 +59,10 @@ class PageView(context: Context, private val page: Page) : View(context) {
             finTransfo()
             invalidate()
         }
+    /** V4.2a : la forme redressée qui suit encore le stylet (en mm), ou null. */
+    var forme: Stroke? = null
+        set(v) { field = v; invalidate() }
+
     /** Le tracé du lasso en cours, en mm (x0, y0, x1, y1…), ou null. */
     private var lasso: FloatArray? = null
     private var lassoRectangle = false
@@ -486,6 +491,12 @@ class PageView(context: Context, private val page: Page) : View(context) {
             canvas.restore()
         }
 
+        forme?.let {
+            canvas.save()
+            canvas.concat(feuilleVersEcran)
+            rendu.draw(canvas, it, feuilleVersEcran)
+            canvas.restore()
+        }
         dessinerSelectionEtCadre(canvas)
         dessinerLasso(canvas)
         if (gommeVisible) canvas.drawCircle(gommeX, gommeY, gommeRayon, crayonGomme)
