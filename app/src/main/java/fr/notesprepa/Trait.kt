@@ -105,7 +105,7 @@ class Trait(val stroke: Stroke, val outil: Outil, val ordre: Double) {
      * Le même trait, déplacé et agrandi par la matrice [m] (en mm).
      * [facteur] : de combien multiplier l'épaisseur (1 = inchangée). Garde le même ordre d'écriture.
      */
-    fun transformer(m: android.graphics.Matrix, facteur: Float): Trait {
+    fun transformer(m: android.graphics.Matrix, facteur: Float, nouvelOrdre: Double = ordre): Trait {
         val entrees = stroke.inputs
         val point = StrokeInput()
         val xy = FloatArray(2)
@@ -123,7 +123,22 @@ class Trait(val stroke: Stroke, val outil: Outil, val ordre: Double) {
         }
         val pinceau = if (facteur == 1f) stroke.brush
         else stroke.brush.copy(size = (stroke.brush.size * facteur).coerceIn(0.02f, 200f))
-        return Trait(Stroke(pinceau, lot), outil, ordre)
+        return Trait(Stroke(pinceau, lot), outil, nouvelOrdre)
+    }
+
+    /**
+     * Le même trait avec une autre couleur et/ou une autre épaisseur (null = inchangée).
+     * Le surligneur garde sa transparence ; l'épaisseur ne change que pour le stylo.
+     */
+    fun avecStyle(couleur: Int?, epaisseurMm: Float?): Trait {
+        var pinceau = stroke.brush
+        if (couleur != null) {
+            val alpha = if (outil == Outil.SURLIGNEUR) pinceau.colorIntArgb ushr 24 else 255
+            pinceau = pinceau.copyWithColorIntArgb((couleur and 0xFFFFFF) or (alpha shl 24))
+        }
+        if (epaisseurMm != null && outil == Outil.STYLO) pinceau = pinceau.copy(size = epaisseurMm)
+        if (pinceau == stroke.brush) return this
+        return Trait(Stroke(pinceau, stroke.inputs), outil, ordre)
     }
 
     /** Le rectangle qui entoure le trait croise-t-il le rectangle (g, h, d, b) ? (pour ne dessiner que le visible) */

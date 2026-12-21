@@ -29,6 +29,7 @@ import android.widget.TextView
 import android.widget.Toast
 import java.io.File
 import java.util.Locale
+import kotlin.math.atan2
 import kotlin.math.ceil
 import kotlin.math.hypot
 import androidx.ink.authoring.InProgressStrokeId
@@ -53,8 +54,10 @@ import androidx.input.motionprediction.MotionEventPredictor
  *   📄 = style de la page : carreaux, lignes, points ou vierge, espacement, couleur du fond.
  *   On la déplace avec la poignée « ⠿ ».
  * - Lasso (➰) : entourer des traits au S Pen (à main levée ou en rectangle) pour les sélectionner ;
- *   on fait glisser le cadre (stylet ou doigt) pour les déplacer, un coin pour les agrandir ;
- *   le menu au-dessus du cadre permet de les supprimer. Tout s'annule avec ↶.
+ *   on fait glisser le cadre (stylet ou doigt) pour les déplacer, un coin pour les agrandir,
+ *   la poignée du dessus pour les faire tourner ; le menu au-dessus du cadre : Couper, Copier,
+ *   Supprimer, Modifier le style. Appui long sur la page (lasso choisi) : Coller, à cet endroit
+ *   (aussi dans une autre note). Tout s'annule avec ↶.
  * - Maintenir le bouton du S Pen = gomme temporaire.
  * - Seul le stylet écrit : le doigt et la paume sont ignorés.
  */
@@ -155,7 +158,7 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
     private var lassoPartiel = true // « Inclure les objets sélectionnés partiellement »
     private val pointsLasso = ArrayList<Float>() // le tracé du lasso, en mm (x0, y0, x1, y1…)
     private var pointeurLasso = -1 // le stylet qui trace le lasso (-1 = personne)
-    private enum class Saisie { DEPLACER, AGRANDIR }
+    private enum class Saisie { DEPLACER, AGRANDIR, TOURNER }
     private var pointeurSel = -1 // le stylet ou le doigt qui fait glisser la sélection (-1 = personne)
     private var saisie = Saisie.DEPLACER
     private var saisieBouge = false
@@ -173,6 +176,20 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
     private var coinEcranX = 0f
     private var coinEcranY = 0f
     private lateinit var menuSel: LinearLayout
+    // Rotation : centre du cadre (mm) et angle du stylet au départ (radians).
+    private var centreX = 0f
+    private var centreY = 0f
+    private var angleDepart = 0f
+    /** Ce qui a été copié ou coupé (gardé tant que l'éditeur est ouvert, d'une note à l'autre). */
+    private var presse: List<Trait> = emptyList()
+    private lateinit var menuColler: LinearLayout
+    private var collerX = 0f // où coller, en pixels de l'écran
+    private var collerY = 0f
+    // Appui long au stylet en mode lasso : point de départ (écran) et « a-t-il bougé ? ».
+    private var lassoDepartX = 0f
+    private var lassoDepartY = 0f
+    private var lassoABouge = false
+    private var styleOuvert = false
 
     // ---------- Sauvegarde ----------
     private val principal = Handler(Looper.getMainLooper())
@@ -285,6 +302,8 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
         racine.addView(encre, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         menuSel = creerMenuSelection()
         racine.addView(menuSel, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        menuColler = creerMenu(listOf("Coller" to { coller() }))
+        racine.addView(menuColler, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         racine.addView(barre, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         racine.addView(indicateurZoom, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
             gravity = Gravity.CENTER
@@ -387,6 +406,7 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
         reveiller(o)
         actif = o
         menuSel.visibility = View.INVISIBLE
+        menuColler.visibility = View.INVISIBLE
         o.dernierUsage = SystemClock.uptimeMillis()
         vuePage.visibility = View.VISIBLE
         barre.montrerHistorique(page.peutAnnuler, page.peutRetablir)
@@ -506,6 +526,7 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
 
     private fun choisirMode(nouveau: Mode) {
         if (nouveau != Mode.LASSO) effacerSelection()
+        menuColler.visibility = View.INVISIBLE
         val anciennesCases = casesActuelles
         mode = nouveau
         if (casesActuelles !== anciennesCases) barre.mettreCases(casesActuelles) // stylo ↔ surligneur
@@ -996,6 +1017,7 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
             // Un pointeur se pose (le premier, ou un autre pendant qu'un doigt est déjà posé).
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 val index = e.actionIndex
+                menuColler.visibility = View.INVISIBLE
                 vuePage.arreterElan() // toucher l'écran arrête la note qui glisse
                 if (estStylet(e, index)) {
                     vue.requestUnbufferedDispatch(e) // reçoit chaque point du stylet sans attendre
@@ -1038,6 +1060,7 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
                             ajouterAuLasso(e.getHistoricalX(index, h), e.getHistoricalY(index, h))
                         }
                         ajouterAuLasso(e.getX(index), e.getY(index))
+                        if (hypot(e.getX(index) - lassoDepartX, e.getY(index) - lassoDepartY) > dp(8f)) lassoABouge = true
                         vuePage.montrerLasso(pointsLasso.toFloatArray(), lassoRectangle)
                     }
                     dernierStylet = e.eventTime
@@ -1201,6 +1224,18 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
                 return
             }
             commencerGeste(e.eventTime)
+            // Lasso : un appui long du doigt sur la page propose « Coller ».
+            if (mode == Mode.LASSO && presse.isNotEmpty()) {
+                val x = e.getX(index)
+                val y = e.getY(index)
+                val debut = debutGeste
+                principal.postDelayed({
+                    if (gesteActif && debutGeste == debut && !gesteABouge && !plusieursDoigts && doigts.size == 1) {
+                        finirGeste(false)
+                        montrerMenuColler(x, y)
+                    }
+                }, 500)
+            }
         }
         doigts[id] = PointF(e.getX(index), e.getY(index))
         suiviVitesse?.addMovement(e)
@@ -1419,6 +1454,10 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
         }
         effacerSelection()
         pointeurLasso = id
+        lassoDepartX = xEcran
+        lassoDepartY = yEcran
+        lassoABouge = false
+        if (presse.isNotEmpty()) principal.postDelayed(appuiLongStylet, 500)
         pointsLasso.clear()
         ajouterAuLasso(xEcran, yEcran)
         vuePage.montrerLasso(pointsLasso.toFloatArray(), lassoRectangle)
@@ -1437,7 +1476,17 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
     }
 
     /** Le stylet se lève : on sélectionne ce qui est dans le lasso. */
+    /** Le stylet est resté immobile 0,5 s au début d'un lasso : on propose « Coller » à la place. */
+    private val appuiLongStylet = Runnable {
+        if (pointeurLasso >= 0 && !lassoABouge && presse.isNotEmpty()) {
+            pointeurLasso = -1
+            vuePage.montrerLasso(null, false)
+            montrerMenuColler(lassoDepartX, lassoDepartY)
+        }
+    }
+
     private fun finirLasso(annule: Boolean) {
+        principal.removeCallbacks(appuiLongStylet)
         pointeurLasso = -1
         vuePage.montrerLasso(null, false)
         if (annule || pointsLasso.size < 4) return
@@ -1465,6 +1514,7 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
     private fun toucheSelection(x: Float, y: Float): Saisie? {
         val c = vuePage.cadreEcran() ?: return null
         val portee = dp(24f).toFloat()
+        vuePage.poigneeRotation()?.let { p -> if (hypot(x - p.x, y - p.y) <= portee) return Saisie.TOURNER }
         for (cx in floatArrayOf(c.left, c.right)) for (cy in floatArrayOf(c.top, c.bottom)) {
             if (hypot(x - cx, y - cy) <= portee) {
                 coinEcranX = cx
@@ -1492,6 +1542,14 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
         if (s == Saisie.AGRANDIR) {
             vuePage.versFeuille(ancreEcranX, ancreEcranY).let { ancreX = it[0]; ancreY = it[1] }
             vuePage.versFeuille(coinEcranX, coinEcranY).let { coinX = it[0]; coinY = it[1] }
+        }
+        if (s == Saisie.TOURNER) {
+            val cadre = vuePage.selection?.cadre
+            if (cadre != null) {
+                centreX = cadre.centerX()
+                centreY = cadre.centerY()
+            }
+            angleDepart = atan2(y - centreY, x - centreX)
         }
         vuePage.debutTransfo()
         menuSel.visibility = View.INVISIBLE
@@ -1521,6 +1579,16 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
                 facteurSel = f
                 sel.transfo.setScale(f, f, ancreX, ancreY)
             }
+            Saisie.TOURNER -> {
+                var deg = Math.toDegrees((atan2(y - centreY, x - centreX) - angleDepart).toDouble()).toFloat()
+                deg = ((deg % 360f) + 540f) % 360f - 180f // entre -180° et 180°
+                // Aimant : près de 0°, 90°, 180° ou 270°, on s'y cale pile.
+                val proche = Math.round(deg / 90f) * 90f
+                if (Math.abs(deg - proche) < 3f) deg = proche
+                if (Math.abs(deg) > 0.5f) saisieBouge = true
+                sel.transfo.setRotate(deg, centreX, centreY)
+                vuePage.texteAngle = "${(Math.round(deg) + 360) % 360}°"
+            }
         }
         vuePage.invalidate()
     }
@@ -1528,6 +1596,7 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
     /** On lâche la sélection : les traits sont vraiment déplacés (une seule action pour ↶). */
     private fun finirSaisie(annule: Boolean) {
         pointeurSel = -1
+        vuePage.texteAngle = null
         val sel = vuePage.selection ?: return
         if (annule || !saisieBouge) {
             sel.transfo.reset()
@@ -1549,8 +1618,16 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
         page.executer(Modif(sel.traits, emptyList()))
     }
 
-    /** Le menu au-dessus de la sélection (V4.1a : Supprimer ; le reste viendra en V4.1b). */
-    private fun creerMenuSelection(): LinearLayout = LinearLayout(this).apply {
+    /** Le menu au-dessus de la sélection, comme dans Samsung Notes. */
+    private fun creerMenuSelection(): LinearLayout = creerMenu(listOf(
+        "Couper" to { couper() },
+        "Copier" to { copier() },
+        "Supprimer" to { supprimerSelection() },
+        "Modifier le style" to { ouvrirStyle() },
+    ))
+
+    /** Un petit menu flottant : une rangée de mots à toucher. */
+    private fun creerMenu(choix: List<Pair<String, () -> Unit>>): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         background = GradientDrawable().apply {
@@ -1561,30 +1638,185 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
         elevation = dp(6f).toFloat()
         setPadding(dp(6f), 0, dp(6f), 0)
         visibility = View.INVISIBLE
-        addView(TextView(context).apply {
-            text = "Supprimer"
-            textSize = 16f
-            setTextColor(Color.rgb(30, 30, 30))
+        for ((mot, action) in choix) {
+            addView(TextView(context).apply {
+                text = mot
+                textSize = 16f
+                setTextColor(Color.rgb(30, 30, 30))
+                gravity = Gravity.CENTER
+                minHeight = dp(48f)
+                setPadding(dp(12f), 0, dp(12f), 0)
+                isClickable = true
+                setOnClickListener { action() }
+            })
+        }
+    }
+
+    private fun copier() {
+        val sel = vuePage.selection ?: return
+        presse = sel.traits.toList()
+        Toast.makeText(this, "Copié : appui long sur la page pour coller", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun couper() {
+        val sel = vuePage.selection ?: return
+        if (!rienEnCours()) return
+        presse = sel.traits.toList()
+        supprimerSelection()
+    }
+
+    /** Le menu « Coller », juste au-dessus du point (x, y) de l'écran. */
+    private fun montrerMenuColler(x: Float, y: Float) {
+        collerX = x
+        collerY = y
+        menuColler.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+        val l = menuColler.measuredWidth.toFloat()
+        val h = menuColler.measuredHeight.toFloat()
+        menuColler.translationX = (x - l / 2f).coerceIn(0f, maxOf(0f, racine.width - l))
+        menuColler.translationY = (y - h - dp(16f)).let { if (it < 0f) y + dp(16f) else it }
+        menuColler.visibility = View.VISIBLE
+    }
+
+    /** Colle ce qui a été copié, centré là où on a fait l'appui long ; le collage reste sélectionné. */
+    private fun coller() {
+        menuColler.visibility = View.INVISIBLE
+        if (presse.isEmpty() || !rienEnCours()) return
+        val (x, y) = vuePage.versFeuille(collerX, collerY)
+        val g = presse.minOf { it.gauche }
+        val h = presse.minOf { it.haut }
+        val d = presse.maxOf { it.droite }
+        val b = presse.maxOf { it.bas }
+        val m = Matrix().apply { setTranslate(x - (g + d) / 2f, y - (h + b) / 2f) }
+        // Les traits collés passent au-dessus des autres, dans le même ordre entre eux.
+        val nouveaux = presse.sortedBy { it.ordre }.map { it.transformer(m, 1f, page.nouvelOrdre()) }
+        page.executer(Modif(emptyList(), nouveaux))
+        if (mode != Mode.LASSO) choisirMode(Mode.LASSO)
+        vuePage.selection = Selection(nouveaux, lisereMm())
+    }
+
+    /**
+     * « Modifier le style » : épaisseur et couleur des traits sélectionnés, vues tout de suite sur la page.
+     * Terminé = on garde (une seule action pour ↶) ; Annuler (ou toucher à côté) = tout revient comme avant.
+     */
+    private fun ouvrirStyle() {
+        val sel = vuePage.selection ?: return
+        if (!rienEnCours()) return
+        val originaux = sel.traits
+        var actuels = originaux
+        var couleur: Int? = null
+        var mm: Float? = null
+        var termine = false
+
+        fun appliquer() {
+            val nouveaux = originaux.map { it.avecStyle(couleur, mm) }
+            for (i in nouveaux.indices) {
+                if (actuels[i] !== nouveaux[i]) page.remplacer(actuels[i], listOf(nouveaux[i]))
+            }
+            actuels = nouveaux
+            vuePage.selection = Selection(actuels, lisereMm())
+        }
+
+        val contenu = colonne().apply {
+            addView(titre("Modifier le style"))
+            val premierStylo = originaux.firstOrNull { it.outil == Outil.STYLO }
+            if (premierStylo != null) {
+                addView(petitTexte("Épaisseur (stylo)"))
+                val depart = cranDepuisMm(premierStylo.stroke.brush.size)
+                addView(ligneCurseur(nombreDePas, depart, { formaterMm(mmDepuisCran(it)) }) { cran ->
+                    mm = mmDepuisCran(cran)
+                    appliquer()
+                })
+            }
+            addView(petitTexte("Couleur"))
+            val couleurs = (casesStylo + couleursPourNouvellesCases).distinctBy { it and 0xFFFFFF }.take(9)
+            val cases = ArrayList<CaseCouleur>()
+            fun montrerChoix() = cases.forEach { c -> c.choisie = couleur != null && memeCouleur(c.couleur, couleur!!) }
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                for (c in couleurs) {
+                    val case = CaseCouleur(context).apply {
+                        this.couleur = c
+                        isClickable = true
+                        setOnClickListener { couleur = c; appliquer(); montrerChoix() }
+                    }
+                    cases.add(case)
+                    addView(case, LinearLayout.LayoutParams(dp(40f), dp(48f)))
+                }
+                addView(Button(context).apply {
+                    text = "Autre…"
+                    setOnClickListener {
+                        val depart = couleur ?: originaux.first().stroke.brush.colorIntArgb
+                        montrerSelecteurCouleur(this@EditeurActivity, depart, couleursRecentes) { nouvelle ->
+                            retenirCouleurRecente(nouvelle)
+                            couleur = nouvelle
+                            appliquer()
+                            montrerChoix()
+                        }
+                    }
+                })
+            })
+        }
+        val panneau = PopupWindow(contenu, WRAP_CONTENT, WRAP_CONTENT, true)
+        contenu.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            minHeight = dp(48f)
-            setPadding(dp(14f), 0, dp(14f), 0)
-            isClickable = true
-            setOnClickListener { supprimerSelection() }
+            setPadding(0, dp(12f), 0, 0)
+            addView(Button(context).apply { text = "Annuler"; setOnClickListener { panneau.dismiss() } })
+            addView(Button(context).apply {
+                text = "Terminé"
+                setOnClickListener { termine = true; panneau.dismiss() }
+            })
         })
+        panneau.setBackgroundDrawable(GradientDrawable().apply {
+            setColor(Color.WHITE)
+            cornerRadius = dp(18f).toFloat()
+            setStroke(1, Color.rgb(210, 210, 210))
+        })
+        panneau.elevation = dp(8f).toFloat()
+        panneau.setOnDismissListener {
+            styleOuvert = false
+            vuePage.attenuer = false
+            val changes = originaux.indices.filter { actuels[it] !== originaux[it] }
+            if (termine) {
+                if (changes.isNotEmpty()) {
+                    page.memoriser(Modif(changes.map { originaux[it] }, changes.map { actuels[it] }))
+                }
+            } else {
+                for (i in changes) page.remplacer(actuels[i], listOf(originaux[i]))
+                actuels = originaux
+                vuePage.selection = Selection(originaux, lisereMm())
+            }
+            vuePage.invalidate()
+        }
+        styleOuvert = true
+        vuePage.attenuer = true
+        menuSel.visibility = View.INVISIBLE
+        // Au-dessus de la sélection s'il y a la place, sinon en dessous.
+        contenu.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+        val origine = IntArray(2)
+        racine.getLocationOnScreen(origine)
+        val c = vuePage.cadreEcran()
+        val h = contenu.measuredHeight
+        var y = if (c != null) (c.top - vuePage.hauteurTige).toInt() - h - dp(12f) else dp(70f)
+        if (y < dp(60f) && c != null) y = c.bottom.toInt() + dp(12f)
+        y = y.coerceIn(0, maxOf(0, racine.height - h))
+        panneau.showAtLocation(racine, Gravity.TOP or Gravity.CENTER_HORIZONTAL, 0, origine[1] + y)
     }
 
     /** Place le menu au-dessus du cadre (en dessous s'il n'y a pas la place), ou le cache. */
     private fun placerMenuSelection() {
-        val c = if (pointeurSel < 0 && !gesteActif) vuePage.cadreEcran() else null
+        val c = if (pointeurSel < 0 && !gesteActif && !styleOuvert) vuePage.cadreEcran() else null
         if (c == null) {
             if (menuSel.visibility != View.INVISIBLE) menuSel.visibility = View.INVISIBLE
             return
         }
         val l = menuSel.width.toFloat()
         val h = menuSel.height.toFloat()
-        val ecart = dp(16f)
+        val ecart = dp(12f)
         val haut = if (placeBarre == PlaceBarre.HAUT) barre.bottom.toFloat() else 0f
-        var y = c.top - h - ecart
+        // Au-dessus de la poignée de rotation, ou sous le cadre s'il n'y a pas la place.
+        var y = c.top - vuePage.hauteurTige - vuePage.rayonRotation - h - ecart
         if (y < haut + dp(4f)) y = c.bottom + ecart
         y = y.coerceIn(0f, maxOf(0f, racine.height - h))
         val x = (c.centerX() - l / 2f).coerceIn(dp(8f).toFloat(), maxOf(dp(8f).toFloat(), racine.width - l - dp(8f)))

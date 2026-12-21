@@ -7,6 +7,7 @@ import android.graphics.DashPathEffect
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PointF
 import android.graphics.RectF
 import android.graphics.RenderNode
 import android.os.Build
@@ -78,6 +79,22 @@ class PageView(context: Context, private val page: Page) : View(context) {
     private val crayonPoignee = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = Color.WHITE }
     /** Rayon des poignées rondes aux coins du cadre, en pixels. */
     val rayonPoignee: Float = context.dp(6f).toFloat()
+    /** La poignée de rotation : un rond au bout d'une tige, au-dessus du milieu du cadre (en pixels). */
+    val hauteurTige: Float = context.dp(26f).toFloat()
+    val rayonRotation: Float = context.dp(9f).toFloat()
+    /** Pendant une rotation : l'angle à afficher (« 62° ») ; le cadre est alors caché. Null sinon. */
+    var texteAngle: String? = null
+        set(valeur) { field = valeur; invalidate() }
+    /** Pendant « Modifier le style » : le reste de la page est grisé. */
+    var attenuer = false
+        set(valeur) { field = valeur; invalidate() }
+    private val crayonVoile = Paint().apply { color = Color.argb(150, 235, 235, 235) }
+    private val crayonTexte = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(40, 40, 40)
+        textSize = context.dp(15f).toFloat()
+        textAlign = Paint.Align.CENTER
+    }
+    private val crayonBulle = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
     private val cheminLasso = Path()
 
     // ---------- Caméra ----------
@@ -298,8 +315,15 @@ class PageView(context: Context, private val page: Page) : View(context) {
 
     private val matriceSel = Matrix()
 
+    /** Le centre de la poignée de rotation, à l'écran (null s'il n'y a pas de sélection). */
+    fun poigneeRotation(): PointF? {
+        val c = cadreEcran() ?: return null
+        return PointF(c.centerX(), c.top - hauteurTige)
+    }
+
     private fun dessinerSelectionEtCadre(canvas: Canvas) {
         val s = selection ?: return
+        if (attenuer) canvas.drawColor(crayonVoile.color) // grise le reste de la page
         val n = noeudSelection
         if (transfoEnCours && n != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && canvas.isHardwareAccelerated) {
             versNoeud.set(ecranVersFeuille)
@@ -317,9 +341,26 @@ class PageView(context: Context, private val page: Page) : View(context) {
             dessinerSelection(canvas, s, matriceSel)
             canvas.restore()
         }
-        // Le cadre bleu et ses 4 poignées rondes.
         val c = cadreEcran() ?: return
+        val angle = texteAngle
+        if (angle != null) {
+            // Rotation : pas de cadre, juste l'angle dans une bulle au milieu.
+            val l = crayonTexte.measureText(angle) / 2f + context.dp(10f)
+            val h = crayonTexte.textSize
+            canvas.drawRoundRect(c.centerX() - l, c.centerY() - h, c.centerX() + l, c.centerY() + h,
+                h / 2f, h / 2f, crayonBulle)
+            canvas.drawText(angle, c.centerX(), c.centerY() + h * 0.35f, crayonTexte)
+            return
+        }
+        // Le cadre bleu, ses 4 poignées rondes et la poignée de rotation.
         canvas.drawRect(c, crayonCadre)
+        val haut = c.top - hauteurTige
+        canvas.drawLine(c.centerX(), c.top, c.centerX(), haut + rayonRotation, crayonCadre)
+        canvas.drawCircle(c.centerX(), haut, rayonRotation, crayonPoignee)
+        canvas.drawCircle(c.centerX(), haut, rayonRotation, crayonCadre)
+        // Petite flèche circulaire dans la poignée.
+        val r = rayonRotation * 0.5f
+        canvas.drawArc(c.centerX() - r, haut - r, c.centerX() + r, haut + r, -60f, 280f, false, crayonCadre)
         for (x in floatArrayOf(c.left, c.right)) for (y in floatArrayOf(c.top, c.bottom)) {
             canvas.drawCircle(x, y, rayonPoignee, crayonPoignee)
             canvas.drawCircle(x, y, rayonPoignee, crayonCadre)
