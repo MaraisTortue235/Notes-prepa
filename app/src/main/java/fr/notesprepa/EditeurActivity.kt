@@ -3,6 +3,7 @@ package fr.notesprepa
 import android.app.Activity
 import android.content.SharedPreferences
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.PointF
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
@@ -23,6 +24,7 @@ import android.widget.PopupWindow
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.SeekBar
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
@@ -50,6 +52,9 @@ import androidx.input.motionprediction.MotionEventPredictor
  *   cases de couleur (appui long = changer la couleur), 2 épaisseurs préréglées (appui long = enregistrer).
  *   📄 = style de la page : carreaux, lignes, points ou vierge, espacement, couleur du fond.
  *   On la déplace avec la poignée « ⠿ ».
+ * - Lasso (➰) : entourer des traits au S Pen (à main levée ou en rectangle) pour les sélectionner ;
+ *   on fait glisser le cadre (stylet ou doigt) pour les déplacer, un coin pour les agrandir ;
+ *   le menu au-dessus du cadre permet de les supprimer. Tout s'annule avec ↶.
  * - Maintenir le bouton du S Pen = gomme temporaire.
  * - Seul le stylet écrit : le doigt et la paume sont ignorés.
  */
@@ -145,6 +150,30 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
     private val gommeRetires = ArrayList<Trait>()
     private val gommeAjoutes = LinkedHashSet<Trait>()
 
+    // ---------- Lasso ----------
+    private var lassoRectangle = false
+    private var lassoPartiel = true // « Inclure les objets sélectionnés partiellement »
+    private val pointsLasso = ArrayList<Float>() // le tracé du lasso, en mm (x0, y0, x1, y1…)
+    private var pointeurLasso = -1 // le stylet qui trace le lasso (-1 = personne)
+    private enum class Saisie { DEPLACER, AGRANDIR }
+    private var pointeurSel = -1 // le stylet ou le doigt qui fait glisser la sélection (-1 = personne)
+    private var saisie = Saisie.DEPLACER
+    private var saisieBouge = false
+    private var facteurSel = 1f
+    // En mm : où la saisie a commencé, et pour agrandir, le coin fixe (ancre) et le coin attrapé.
+    private var departX = 0f
+    private var departY = 0f
+    private var ancreX = 0f
+    private var ancreY = 0f
+    private var coinX = 0f
+    private var coinY = 0f
+    // Le coin opposé à celui touché (écran), rempli par [toucheSelection].
+    private var ancreEcranX = 0f
+    private var ancreEcranY = 0f
+    private var coinEcranX = 0f
+    private var coinEcranY = 0f
+    private lateinit var menuSel: LinearLayout
+
     // ---------- Sauvegarde ----------
     private val principal = Handler(Looper.getMainLooper())
 
@@ -185,6 +214,8 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
         epaisseursPrereglees[1] = reglages.getFloat("prereglage_1", 0.80f)
         gommeParZone = reglages.getBoolean("gomme_zone", false)
         tailleGommeMm = reglages.getFloat("gomme_mm", 6f)
+        lassoRectangle = reglages.getBoolean("lasso_rectangle", false)
+        lassoPartiel = reglages.getBoolean("lasso_partiel", true)
         placeBarre = runCatching { PlaceBarre.valueOf(reglages.getString("barre_place", "HAUT")!!) }
             .getOrDefault(PlaceBarre.HAUT)
         barreX = reglages.getInt("barre_x", 0)
@@ -205,9 +236,12 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
         barre.boutonGomme.setOnClickListener {
             if (mode == Mode.GOMME) ouvrirPanneau(it, panneauGomme()) else choisirMode(Mode.GOMME)
         }
+        barre.boutonLasso.setOnClickListener {
+            if (mode == Mode.LASSO) ouvrirPanneau(it, panneauLasso()) else choisirMode(Mode.LASSO)
+        }
         barre.boutonPage.setOnClickListener { ouvrirPanneau(it, panneauPage()) }
-        barre.boutonAnnuler.setOnClickListener { if (pointeurGomme < 0) page.annuler() }
-        barre.boutonRetablir.setOnClickListener { if (pointeurGomme < 0) page.retablir() }
+        barre.boutonAnnuler.setOnClickListener { if (rienEnCours()) { effacerSelection(); page.annuler() } }
+        barre.boutonRetablir.setOnClickListener { if (rienEnCours()) { effacerSelection(); page.retablir() } }
         barre.poignee.setOnTouchListener { _, e -> deplacerBarre(e) }
         barre.mettreCases(casesActuelles)
         barre.quandCaseTouchee = { numero -> appliquerCouleur(casesActuelles[numero]) }
@@ -249,6 +283,8 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
         // puis l'encre en cours par-dessus, puis la barre d'outils.
         racine = FrameLayout(this)
         racine.addView(encre, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        menuSel = creerMenuSelection()
+        racine.addView(menuSel, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         racine.addView(barre, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         racine.addView(indicateurZoom, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
             gravity = Gravity.CENTER
@@ -329,7 +365,7 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
 
     /** On ne change pas d'onglet au milieu d'un trait ou d'un coup de gomme. */
     private fun libreDeChanger(): Boolean {
-        if (traitsEnCours.isNotEmpty() || pointeurGomme >= 0) return false
+        if (!rienEnCours()) return false
         if (gesteActif) finirGeste(false)
         doigtsRefuses.clear()
         return true
@@ -340,6 +376,7 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
         val ancien = if (::actif.isInitialized) actif else null
         if (ancien != null && ancien !== o) {
             ancien.vue?.let { vue ->
+                vue.selection = null
                 enregistrerCamera()
                 vue.arreterElan()
                 vue.cacherGomme()
@@ -349,6 +386,7 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
         }
         reveiller(o)
         actif = o
+        menuSel.visibility = View.INVISIBLE
         o.dernierUsage = SystemClock.uptimeMillis()
         vuePage.visibility = View.VISIBLE
         barre.montrerHistorique(page.peutAnnuler, page.peutRetablir)
@@ -402,6 +440,7 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
             planifierSauvegarde(o)
         }
         val v = PageView(this, p)
+        v.apresDessin = { if (o === actif) placerMenuSelection() }
         // À l'ouverture : page en pleine largeur, à l'endroit où on s'était arrêté.
         v.positionDepartMm = o.fiche.positionMm
         v.visibility = View.GONE
@@ -466,6 +505,7 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
     // ======================= Outils =======================
 
     private fun choisirMode(nouveau: Mode) {
+        if (nouveau != Mode.LASSO) effacerSelection()
         val anciennesCases = casesActuelles
         mode = nouveau
         if (casesActuelles !== anciennesCases) barre.mettreCases(casesActuelles) // stylo ↔ surligneur
@@ -479,7 +519,7 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
             when (mode) {
                 Mode.STYLO -> couleurStylo
                 Mode.SURLIGNEUR -> couleurSurligneur
-                Mode.GOMME -> null
+                Mode.GOMME, Mode.LASSO -> null
             }
         )
         barre.montrerEpaisseur(if (mode == Mode.STYLO) epaisseurMm else null)
@@ -487,7 +527,10 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
 
     /** Donne une couleur à l'outil choisi (le stylo si on était sur la gomme). */
     private fun appliquerCouleur(couleur: Int) {
-        if (mode == Mode.GOMME) mode = Mode.STYLO
+        if (mode == Mode.GOMME || mode == Mode.LASSO) {
+            effacerSelection()
+            mode = Mode.STYLO
+        }
         if (mode == Mode.SURLIGNEUR) {
             couleurSurligneur = couleur or 0xFF000000.toInt()
             reglages.edit().putInt("couleur_surligneur", couleurSurligneur).apply()
@@ -730,7 +773,10 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
 
         addView(Button(context).apply {
             text = "Tout effacer la note"
-            setOnClickListener { page.executer(Modif(page.traits.toList(), emptyList())) }
+            setOnClickListener {
+                effacerSelection()
+                page.executer(Modif(page.traits.toList(), emptyList()))
+            }
         })
         addView(petitTexte("Tout effacer s'annule avec ↶.\nAstuce : maintiens le bouton du S Pen pour gommer."))
     }
@@ -741,6 +787,36 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
         val affichee = couleurAffichee(pinceau.colorIntArgb, page.fond.estSombre)
         if (affichee == pinceau.colorIntArgb) return pinceau
         return Brush.createWithColorIntArgb(pinceau.family, affichee, pinceau.size, pinceau.epsilon)
+    }
+
+    private fun panneauLasso(): View = colonne().apply {
+        addView(titre("Mode de sélection"))
+        val choixLasso = RadioButton(context).apply { id = View.generateViewId(); text = "Lasso (à main levée)" }
+        val choixRectangle = RadioButton(context).apply { id = View.generateViewId(); text = "Rectangle" }
+        addView(RadioGroup(context).apply {
+            orientation = RadioGroup.VERTICAL
+            addView(choixLasso)
+            addView(choixRectangle)
+            check(if (lassoRectangle) choixRectangle.id else choixLasso.id)
+            setOnCheckedChangeListener { _, idChoisi ->
+                lassoRectangle = idChoisi == choixRectangle.id
+                reglages.edit().putBoolean("lasso_rectangle", lassoRectangle).apply()
+            }
+        })
+        addView(Switch(context).apply {
+            text = "Inclure les objets sélectionnés partiellement"
+            isChecked = lassoPartiel
+            setPadding(0, dp(10f), 0, 0)
+            setOnCheckedChangeListener { _, coche ->
+                lassoPartiel = coche
+                reglages.edit().putBoolean("lasso_partiel", lassoPartiel).apply()
+            }
+        })
+        addView(petitTexte(
+            "Entoure des traits au S Pen pour les sélectionner.\n" +
+                "Fais glisser le cadre (stylet ou doigt) pour les déplacer, un coin pour les agrandir.\n" +
+                "Toucher à côté du cadre : désélectionner."
+        ))
     }
 
     // ======================= Style de la page =======================
@@ -929,7 +1005,12 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
                     doigtsRefuses.clear() // un « doigt » resté posé pendant qu'on écrit, c'est la paume
                     val id = e.getPointerId(index)
                     if (doitGommer(e, index)) {
-                        if (pointeurGomme < 0) commencerGomme(id, e.getX(index), e.getY(index))
+                        if (pointeurGomme < 0) {
+                            effacerSelection()
+                            commencerGomme(id, e.getX(index), e.getY(index))
+                        }
+                    } else if (mode == Mode.LASSO) {
+                        if (pointeurLasso < 0 && pointeurSel < 0) poserLasso(id, e.getX(index), e.getY(index))
                     } else if (vuePage.surUneFeuille(e.getX(index), e.getY(index))) {
                         val outil = if (mode == Mode.SURLIGNEUR) Outil.SURLIGNEUR else Outil.STYLO
                         val pinceau = (if (outil == Outil.SURLIGNEUR) surligneur else stylo)
@@ -950,6 +1031,21 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
 
             // Le stylet bouge : on gomme, ou on prolonge le trait (avec la prédiction).
             MotionEvent.ACTION_MOVE -> {
+                if (pointeurLasso >= 0) {
+                    val index = e.findPointerIndex(pointeurLasso)
+                    if (index >= 0) {
+                        for (h in 0 until e.historySize) {
+                            ajouterAuLasso(e.getHistoricalX(index, h), e.getHistoricalY(index, h))
+                        }
+                        ajouterAuLasso(e.getX(index), e.getY(index))
+                        vuePage.montrerLasso(pointsLasso.toFloatArray(), lassoRectangle)
+                    }
+                    dernierStylet = e.eventTime
+                }
+                if (pointeurSel >= 0) {
+                    val index = e.findPointerIndex(pointeurSel)
+                    if (index >= 0) bougerSaisie(e.getX(index), e.getY(index))
+                }
                 if (pointeurGomme >= 0) {
                     val index = e.findPointerIndex(pointeurGomme)
                     if (index >= 0) {
@@ -984,6 +1080,9 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
                 doigtsRefuses.remove(id)
                 if (doigts.containsKey(id)) leverDoigt(e, id)
                 if (id == pointeurGomme) finirGomme()
+                val annule = (e.flags and MotionEvent.FLAG_CANCELED) != 0
+                if (id == pointeurLasso) finirLasso(annule)
+                if (id == pointeurSel) finirSaisie(annule)
                 val trait = traitsEnCours.remove(id)
                 if (trait != null) {
                     if ((e.flags and MotionEvent.FLAG_CANCELED) != 0) {
@@ -1002,6 +1101,8 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
                 if (gesteActif) annulerGeste() // souvent la paume, reconnue trop tard par la tablette
                 doigtsRefuses.clear()
                 finirGomme()
+                if (pointeurLasso >= 0) finirLasso(true)
+                if (pointeurSel >= 0) finirSaisie(true)
                 for (trait in traitsEnCours.values) {
                     encre.cancelStroke(trait, e)
                     outilsEnCours.remove(trait)
@@ -1078,7 +1179,7 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
     }
 
     private fun doigtAccepte(e: MotionEvent): Boolean {
-        if (traitsEnCours.isNotEmpty() || pointeurGomme >= 0) return false
+        if (!rienEnCours()) return false
         // Stylet éloigné : presque tout de suite. Encore au-dessus de l'écran : s'il est immobile depuis 0,35 s.
         val delai = if (styletEloigne) 80 else 350
         return e.eventTime - dernierStylet > delai
@@ -1086,6 +1187,14 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
 
     private fun poserDoigt(e: MotionEvent, index: Int) {
         val id = e.getPointerId(index)
+        // Lasso : un doigt posé sur la sélection la fait glisser (au lieu de faire défiler la note).
+        if (!gesteActif && mode == Mode.LASSO && vuePage.selection != null && doigtAccepte(e)) {
+            val s = toucheSelection(e.getX(index), e.getY(index))
+            if (s != null) {
+                commencerSaisie(id, e.getX(index), e.getY(index), s)
+                return
+            }
+        }
         if (!gesteActif) {
             if (!doigtAccepte(e)) {
                 doigtsRefuses[id] = PointF(e.getX(index), e.getY(index))
@@ -1204,6 +1313,7 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
         suiviVitesse?.recycle()
         suiviVitesse = null
         vuePage.finApercu()
+        vuePage.invalidate() // (pour remontrer le menu de la sélection, caché pendant le geste)
         if (normal) {
             // Près de 100 % ou de la pleine largeur : on s'y cale pile (comme dans Samsung Notes).
             val z = vuePage.zoom
@@ -1280,6 +1390,207 @@ class EditeurActivity : Activity(), InProgressStrokesFinishedListener {
         indicateurZoom.visibility = View.VISIBLE
         principal.removeCallbacks(cacherZoom)
         if (!gesteActif) principal.postDelayed(cacherZoom, 900)
+    }
+
+    // ======================= Lasso =======================
+
+    /** Personne n'écrit, ne gomme, ne trace de lasso et ne fait glisser la sélection. */
+    private fun rienEnCours(): Boolean =
+        traitsEnCours.isEmpty() && pointeurGomme < 0 && pointeurLasso < 0 && pointeurSel < 0
+
+    /** Plus rien de sélectionné. */
+    private fun effacerSelection() {
+        if (!::actif.isInitialized || pointeurSel >= 0) return
+        actif.vue?.selection = null
+    }
+
+    /** Épaisseur du liseré cyan (en mm de la note) : environ 3 dp à l'écran au zoom actuel. */
+    private fun lisereMm(): Float = dp(3f) / (pixelsParMm * vuePage.zoom)
+
+    /**
+     * Le stylet se pose en mode lasso : sur la sélection, on l'attrape ;
+     * ailleurs, on la lâche et on commence un nouveau lasso.
+     */
+    private fun poserLasso(id: Int, xEcran: Float, yEcran: Float) {
+        val s = toucheSelection(xEcran, yEcran)
+        if (s != null) {
+            commencerSaisie(id, xEcran, yEcran, s)
+            return
+        }
+        effacerSelection()
+        pointeurLasso = id
+        pointsLasso.clear()
+        ajouterAuLasso(xEcran, yEcran)
+        vuePage.montrerLasso(pointsLasso.toFloatArray(), lassoRectangle)
+    }
+
+    private fun ajouterAuLasso(xEcran: Float, yEcran: Float) {
+        val (x, y) = vuePage.versFeuille(xEcran, yEcran)
+        if (lassoRectangle && pointsLasso.size >= 4) {
+            // Rectangle : seuls comptent le point de départ et le point actuel.
+            pointsLasso[2] = x
+            pointsLasso[3] = y
+            return
+        }
+        pointsLasso.add(x)
+        pointsLasso.add(y)
+    }
+
+    /** Le stylet se lève : on sélectionne ce qui est dans le lasso. */
+    private fun finirLasso(annule: Boolean) {
+        pointeurLasso = -1
+        vuePage.montrerLasso(null, false)
+        if (annule || pointsLasso.size < 4) return
+        val poly: FloatArray = if (lassoRectangle) {
+            val x0 = pointsLasso[0]; val y0 = pointsLasso[1]
+            val x1 = pointsLasso[pointsLasso.size - 2]; val y1 = pointsLasso[pointsLasso.size - 1]
+            floatArrayOf(x0, y0, x1, y0, x1, y1, x0, y1)
+        } else pointsLasso.toFloatArray()
+        // Le rectangle qui entoure le lasso.
+        var g = Float.MAX_VALUE; var h = Float.MAX_VALUE; var d = -Float.MAX_VALUE; var b = -Float.MAX_VALUE
+        for (i in poly.indices step 2) {
+            g = minOf(g, poly[i]); d = maxOf(d, poly[i])
+            h = minOf(h, poly[i + 1]); b = maxOf(b, poly[i + 1])
+        }
+        // Un simple appui (lasso minuscule) ne sélectionne rien.
+        if (maxOf(d - g, b - h) * pixelsParMm * vuePage.zoom < dp(8f)) return
+        val choisis = page.traits.filter { it.croise(g, h, d, b) && it.dansPolygone(poly, lassoPartiel) }
+        if (choisis.isNotEmpty()) vuePage.selection = Selection(choisis, lisereMm())
+    }
+
+    /**
+     * Le point (x, y) de l'écran touche-t-il la sélection ?
+     * Un coin → AGRANDIR (et on retient le coin opposé, qui reste fixe) ; l'intérieur du cadre → DEPLACER.
+     */
+    private fun toucheSelection(x: Float, y: Float): Saisie? {
+        val c = vuePage.cadreEcran() ?: return null
+        val portee = dp(24f).toFloat()
+        for (cx in floatArrayOf(c.left, c.right)) for (cy in floatArrayOf(c.top, c.bottom)) {
+            if (hypot(x - cx, y - cy) <= portee) {
+                coinEcranX = cx
+                coinEcranY = cy
+                ancreEcranX = if (cx == c.left) c.right else c.left
+                ancreEcranY = if (cy == c.top) c.bottom else c.top
+                return Saisie.AGRANDIR
+            }
+        }
+        val marge = dp(12f)
+        if (x >= c.left - marge && x <= c.right + marge && y >= c.top - marge && y <= c.bottom + marge) {
+            return Saisie.DEPLACER
+        }
+        return null
+    }
+
+    private fun commencerSaisie(id: Int, xEcran: Float, yEcran: Float, s: Saisie) {
+        pointeurSel = id
+        saisie = s
+        saisieBouge = false
+        facteurSel = 1f
+        val (x, y) = vuePage.versFeuille(xEcran, yEcran)
+        departX = x
+        departY = y
+        if (s == Saisie.AGRANDIR) {
+            vuePage.versFeuille(ancreEcranX, ancreEcranY).let { ancreX = it[0]; ancreY = it[1] }
+            vuePage.versFeuille(coinEcranX, coinEcranY).let { coinX = it[0]; coinY = it[1] }
+        }
+        vuePage.debutTransfo()
+        menuSel.visibility = View.INVISIBLE
+    }
+
+    private fun bougerSaisie(xEcran: Float, yEcran: Float) {
+        val sel = vuePage.selection ?: return
+        val (x, y) = vuePage.versFeuille(xEcran, yEcran)
+        when (saisie) {
+            Saisie.DEPLACER -> {
+                val dx = x - departX
+                val dy = y - departY
+                if (hypot(dx, dy) * pixelsParMm * vuePage.zoom > dp(3f)) saisieBouge = true
+                sel.transfo.setTranslate(dx, dy)
+            }
+            Saisie.AGRANDIR -> {
+                // On garde les proportions : le facteur, c'est l'avancée du stylet le long de la diagonale.
+                val vx0 = coinX - ancreX
+                val vy0 = coinY - ancreY
+                val longueurCarree = vx0 * vx0 + vy0 * vy0
+                if (longueurCarree <= 0f) return
+                var f = ((x - ancreX) * vx0 + (y - ancreY) * vy0) / longueurCarree
+                // Pas plus petit que 2 mm, pas plus de 20 fois plus grand.
+                val taille = maxOf(sel.cadre.width(), sel.cadre.height())
+                f = f.coerceIn(if (taille > 0f) minOf(1f, 2f / taille) else 1f, 20f)
+                if (Math.abs(f - 1f) > 0.005f) saisieBouge = true
+                facteurSel = f
+                sel.transfo.setScale(f, f, ancreX, ancreY)
+            }
+        }
+        vuePage.invalidate()
+    }
+
+    /** On lâche la sélection : les traits sont vraiment déplacés (une seule action pour ↶). */
+    private fun finirSaisie(annule: Boolean) {
+        pointeurSel = -1
+        val sel = vuePage.selection ?: return
+        if (annule || !saisieBouge) {
+            sel.transfo.reset()
+            vuePage.finTransfo()
+            vuePage.invalidate()
+            return
+        }
+        val m = Matrix(sel.transfo)
+        val facteur = if (saisie == Saisie.AGRANDIR) facteurSel else 1f
+        val nouveaux = sel.traits.map { it.transformer(m, facteur) }
+        page.executer(Modif(sel.traits, nouveaux))
+        vuePage.selection = Selection(nouveaux, lisereMm())
+    }
+
+    private fun supprimerSelection() {
+        val sel = vuePage.selection ?: return
+        if (!rienEnCours()) return
+        effacerSelection()
+        page.executer(Modif(sel.traits, emptyList()))
+    }
+
+    /** Le menu au-dessus de la sélection (V4.1a : Supprimer ; le reste viendra en V4.1b). */
+    private fun creerMenuSelection(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        background = GradientDrawable().apply {
+            setColor(Color.WHITE)
+            cornerRadius = dp(16f).toFloat()
+            setStroke(1, Color.rgb(220, 220, 220))
+        }
+        elevation = dp(6f).toFloat()
+        setPadding(dp(6f), 0, dp(6f), 0)
+        visibility = View.INVISIBLE
+        addView(TextView(context).apply {
+            text = "Supprimer"
+            textSize = 16f
+            setTextColor(Color.rgb(30, 30, 30))
+            gravity = Gravity.CENTER
+            minHeight = dp(48f)
+            setPadding(dp(14f), 0, dp(14f), 0)
+            isClickable = true
+            setOnClickListener { supprimerSelection() }
+        })
+    }
+
+    /** Place le menu au-dessus du cadre (en dessous s'il n'y a pas la place), ou le cache. */
+    private fun placerMenuSelection() {
+        val c = if (pointeurSel < 0 && !gesteActif) vuePage.cadreEcran() else null
+        if (c == null) {
+            if (menuSel.visibility != View.INVISIBLE) menuSel.visibility = View.INVISIBLE
+            return
+        }
+        val l = menuSel.width.toFloat()
+        val h = menuSel.height.toFloat()
+        val ecart = dp(16f)
+        val haut = if (placeBarre == PlaceBarre.HAUT) barre.bottom.toFloat() else 0f
+        var y = c.top - h - ecart
+        if (y < haut + dp(4f)) y = c.bottom + ecart
+        y = y.coerceIn(0f, maxOf(0f, racine.height - h))
+        val x = (c.centerX() - l / 2f).coerceIn(dp(8f).toFloat(), maxOf(dp(8f).toFloat(), racine.width - l - dp(8f)))
+        menuSel.translationX = x
+        menuSel.translationY = y
+        if (menuSel.visibility != View.VISIBLE) menuSel.visibility = View.VISIBLE
     }
 
     // ======================= Gomme =======================

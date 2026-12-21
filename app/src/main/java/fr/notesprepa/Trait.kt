@@ -86,6 +86,46 @@ class Trait(val stroke: Stroke, val outil: Outil, val ordre: Double) {
         ).also { strokeClair = it }
     }
 
+    /**
+     * Lasso : le trait est-il dans le polygone [poly] (x0, y0, x1, y1… en mm) ?
+     * [partiel] = vrai : il suffit qu'un de ses points soit dedans ; faux : tous ses points doivent l'être.
+     */
+    fun dansPolygone(poly: FloatArray, partiel: Boolean): Boolean {
+        val n = xs.size
+        if (n == 0) return false
+        for (i in 0 until n) {
+            val dedans = pointDansPolygone(xs[i], ys[i], poly)
+            if (partiel && dedans) return true
+            if (!partiel && !dedans) return false
+        }
+        return !partiel
+    }
+
+    /**
+     * Le même trait, déplacé et agrandi par la matrice [m] (en mm).
+     * [facteur] : de combien multiplier l'épaisseur (1 = inchangée). Garde le même ordre d'écriture.
+     */
+    fun transformer(m: android.graphics.Matrix, facteur: Float): Trait {
+        val entrees = stroke.inputs
+        val point = StrokeInput()
+        val xy = FloatArray(2)
+        val lot = MutableStrokeInputBatch()
+        for (i in 0 until entrees.size) {
+            entrees.populate(i, point)
+            xy[0] = point.x
+            xy[1] = point.y
+            m.mapPoints(xy)
+            point.update(
+                xy[0], xy[1], point.elapsedTimeMillis, point.toolType, point.strokeUnitLengthCm,
+                point.pressure, point.tiltRadians, point.orientationRadians,
+            )
+            lot.add(point)
+        }
+        val pinceau = if (facteur == 1f) stroke.brush
+        else stroke.brush.copy(size = (stroke.brush.size * facteur).coerceIn(0.02f, 200f))
+        return Trait(Stroke(pinceau, lot), outil, ordre)
+    }
+
     /** Le rectangle qui entoure le trait croise-t-il le rectangle (g, h, d, b) ? (pour ne dessiner que le visible) */
     fun croise(g: Float, h: Float, d: Float, b: Float): Boolean =
         droite >= g && gauche <= d && bas >= h && haut <= b
@@ -147,6 +187,23 @@ class Trait(val stroke: Stroke, val outil: Outil, val ordre: Double) {
                 Trait(Stroke(stroke.brush, lot), outil, ordre)
             }
     }
+}
+
+/** Le point (x, y) est-il dans le polygone (x0, y0, x1, y1…) ? (on compte les bords traversés par une demi-droite) */
+fun pointDansPolygone(x: Float, y: Float, poly: FloatArray): Boolean {
+    val n = poly.size / 2
+    if (n < 3) return false
+    var dedans = false
+    var j = n - 1
+    for (i in 0 until n) {
+        val xi = poly[2 * i]
+        val yi = poly[2 * i + 1]
+        val xj = poly[2 * j]
+        val yj = poly[2 * j + 1]
+        if ((yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) dedans = !dedans
+        j = i
+    }
+    return dedans
 }
 
 private fun distanceCarree(ax: Float, ay: Float, bx: Float, by: Float): Float {

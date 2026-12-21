@@ -9,10 +9,10 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 /** L'outil choisi dans la barre. */
-enum class Mode { STYLO, SURLIGNEUR, GOMME }
+enum class Mode { STYLO, SURLIGNEUR, GOMME, LASSO }
 
 /**
- * La barre d'outils : poignée, stylo, surligneur, gomme, annuler/rétablir,
+ * La barre d'outils : poignée, stylo, surligneur, gomme, lasso, annuler/rétablir,
  * cases de couleur, 2 épaisseurs préréglées, et le style de la page (📄).
  * (Le retour à l'accueil 🏠 est dans la rangée d'onglets, au-dessus.)
  * Elle ne fait que l'affichage : ce que font les boutons est décidé dans EditeurActivity.
@@ -31,6 +31,7 @@ class BarreOutils(context: Context) : LinearLayout(context) {
     val boutonStylo = bouton("✏️")
     val boutonSurligneur = bouton("🖍️")
     val boutonGomme = bouton("🧽")
+    val boutonLasso = bouton("➰")
     val boutonAnnuler = bouton("↶")
     val boutonRetablir = bouton("↷")
     val boutonPage = bouton("📄")
@@ -72,6 +73,7 @@ class BarreOutils(context: Context) : LinearLayout(context) {
         addView(boutonStylo)
         addView(boutonSurligneur)
         addView(boutonGomme)
+        addView(boutonLasso)
         addView(separateur())
         addView(boutonAnnuler)
         addView(boutonRetablir)
@@ -124,6 +126,7 @@ class BarreOutils(context: Context) : LinearLayout(context) {
         boutonStylo.background = fondBouton(mode == Mode.STYLO)
         boutonSurligneur.background = fondBouton(mode == Mode.SURLIGNEUR)
         boutonGomme.background = fondBouton(mode == Mode.GOMME)
+        boutonLasso.background = fondBouton(mode == Mode.LASSO)
     }
 
     fun montrerHistorique(peutAnnuler: Boolean, peutRetablir: Boolean) {

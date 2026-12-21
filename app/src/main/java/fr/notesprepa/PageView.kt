@@ -3,6 +3,7 @@ package fr.notesprepa
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
@@ -47,6 +48,37 @@ class PageView(context: Context, private val page: Page) : View(context) {
     private var gommeRayon = 0f
 
     val pixelsParMm: Float = context.calculerPixelsParMm()
+
+    // ---------- Lasso (V4.1a) ----------
+    /** Ce que le lasso a attrapé (null = rien). */
+    var selection: Selection? = null
+        set(valeur) {
+            field = valeur
+            finTransfo()
+            invalidate()
+        }
+    /** Le tracé du lasso en cours, en mm (x0, y0, x1, y1…), ou null. */
+    private var lasso: FloatArray? = null
+    private var lassoRectangle = false
+
+    /** Appelé à la fin de chaque dessin (pour placer le menu de la sélection au-dessus du cadre). */
+    var apresDessin: (() -> Unit)? = null
+
+    private val crayonLasso = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = context.dp(1.5f).toFloat()
+        color = Color.rgb(90, 90, 90)
+        pathEffect = DashPathEffect(floatArrayOf(context.dp(5f).toFloat(), context.dp(4f).toFloat()), 0f)
+    }
+    private val crayonCadre = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = context.dp(1.2f).toFloat()
+        color = Color.rgb(66, 133, 244)
+    }
+    private val crayonPoignee = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = Color.WHITE }
+    /** Rayon des poignées rondes aux coins du cadre, en pixels. */
+    val rayonPoignee: Float = context.dp(6f).toFloat()
+    private val cheminLasso = Path()
 
     // ---------- Caméra ----------
     var zoom = 1f
@@ -204,6 +236,117 @@ class PageView(context: Context, private val page: Page) : View(context) {
         invalidate()
     }
 
+    // ---------- Lasso ----------
+
+    /** Montre le tracé du lasso en cours (en mm), ou le cache (null). */
+    fun montrerLasso(points: FloatArray?, rectangle: Boolean) {
+        lasso = points
+        lassoRectangle = rectangle
+        invalidate()
+    }
+
+    /** Le cadre de la sélection à l'écran (pixels), déplacement en cours compris, ou null. */
+    fun cadreEcran(): RectF? {
+        val s = selection ?: return null
+        return s.cadreActuel().also { feuilleVersEcran.mapRect(it) }
+    }
+
+    /** La matrice note → écran (copie). */
+    fun matriceFeuilleVersEcran(): Matrix = Matrix(feuilleVersEcran)
+
+    // Pendant qu'on fait glisser la sélection, on fige son dessin (comme pour le zoom, plus bas) :
+    // agrandir les vrais traits à chaque image serait trop lent.
+    private var noeudSelection: RenderNode? = null
+    private var transfoEnCours = false
+    private val versNoeud = Matrix()
+
+    /** Début d'un glissement de la sélection. */
+    fun debutTransfo() {
+        val s = selection ?: return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || width == 0) return
+        val n = noeudSelection ?: RenderNode("selection").also { noeudSelection = it }
+        n.setPosition(0, 0, width, height)
+        n.setClipToBounds(false)
+        val c = n.beginRecording()
+        c.concat(feuilleVersEcran)
+        dessinerSelection(c, s, feuilleVersEcran)
+        n.endRecording()
+        // Le dessin figé est en pixels de l'écran : pour l'afficher déplacé de [Selection.transfo] (en mm),
+        // on repasse de l'écran à la note, on applique le déplacement, puis on revient à l'écran.
+        transfoEnCours = true
+    }
+
+    /** Fin du glissement : on revient au dessin normal. */
+    fun finTransfo() {
+        if (!transfoEnCours) return
+        transfoEnCours = false
+        noeudSelection?.discardDisplayList()
+        invalidate()
+    }
+
+    /** Les traits sélectionnés : liserés cyan dessous, puis surligneur, puis encre. */
+    private fun dessinerSelection(canvas: Canvas, s: Selection, matrice: Matrix) {
+        val sombre = page.fond.estSombre
+        for (l in s.liseres) rendu.draw(canvas, l, matrice)
+        for (passe in 0..1) {
+            for (t in s.traits) {
+                if ((t.outil == Outil.SURLIGNEUR) != (passe == 0)) continue
+                rendu.draw(canvas, if (passe == 0) t.stroke else t.strokePour(sombre), matrice)
+            }
+        }
+    }
+
+    private val matriceSel = Matrix()
+
+    private fun dessinerSelectionEtCadre(canvas: Canvas) {
+        val s = selection ?: return
+        val n = noeudSelection
+        if (transfoEnCours && n != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && canvas.isHardwareAccelerated) {
+            versNoeud.set(ecranVersFeuille)
+            versNoeud.postConcat(s.transfo)
+            versNoeud.postConcat(feuilleVersEcran)
+            canvas.save()
+            canvas.concat(versNoeud)
+            canvas.drawRenderNode(n)
+            canvas.restore()
+        } else {
+            matriceSel.set(s.transfo)
+            matriceSel.postConcat(feuilleVersEcran)
+            canvas.save()
+            canvas.concat(matriceSel)
+            dessinerSelection(canvas, s, matriceSel)
+            canvas.restore()
+        }
+        // Le cadre bleu et ses 4 poignées rondes.
+        val c = cadreEcran() ?: return
+        canvas.drawRect(c, crayonCadre)
+        for (x in floatArrayOf(c.left, c.right)) for (y in floatArrayOf(c.top, c.bottom)) {
+            canvas.drawCircle(x, y, rayonPoignee, crayonPoignee)
+            canvas.drawCircle(x, y, rayonPoignee, crayonCadre)
+        }
+    }
+
+    private fun dessinerLasso(canvas: Canvas) {
+        val l = lasso ?: return
+        if (l.size < 4) return
+        val ecranPts = l.copyOf()
+        feuilleVersEcran.mapPoints(ecranPts)
+        cheminLasso.reset()
+        if (lassoRectangle) {
+            val x0 = ecranPts[0]; val y0 = ecranPts[1]
+            val x1 = ecranPts[ecranPts.size - 2]; val y1 = ecranPts[ecranPts.size - 1]
+            cheminLasso.addRect(minOf(x0, x1), minOf(y0, y1), maxOf(x0, x1), maxOf(y0, y1), Path.Direction.CW)
+        } else {
+            cheminLasso.moveTo(ecranPts[0], ecranPts[1])
+            var i = 2
+            while (i < ecranPts.size) {
+                cheminLasso.lineTo(ecranPts[i], ecranPts[i + 1])
+                i += 2
+            }
+        }
+        canvas.drawPath(cheminLasso, crayonLasso)
+    }
+
     // ---------- Aperçu rapide pendant qu'on zoome ----------
     // Sous Android 14, la bibliothèque d'encre recalcule chaque trait dès que le zoom change :
     // trop lent pour suivre les doigts. Au début du pincement, on enregistre donc une fois
@@ -246,9 +389,11 @@ class PageView(context: Context, private val page: Page) : View(context) {
     private fun dessinerTraits(canvas: Canvas, zone: RectF?) {
         val sombre = page.fond.estSombre
         val traits = page.traits
+        val choisis = selection?.ensemble
         for (passe in 0..1) {
             for (t in traits) {
                 if ((t.outil == Outil.SURLIGNEUR) != (passe == 0)) continue
+                if (choisis != null && t in choisis) continue // dessiné à part, par-dessus
                 if (zone != null && !t.croise(zone.left, zone.top, zone.right, zone.bottom)) continue
                 rendu.draw(canvas, if (passe == 0) t.stroke else t.strokePour(sombre), feuilleVersEcran)
             }
@@ -300,6 +445,9 @@ class PageView(context: Context, private val page: Page) : View(context) {
             canvas.restore()
         }
 
+        dessinerSelectionEtCadre(canvas)
+        dessinerLasso(canvas)
         if (gommeVisible) canvas.drawCircle(gommeX, gommeY, gommeRayon, crayonGomme)
+        apresDessin?.invoke()
     }
 }
